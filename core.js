@@ -400,6 +400,7 @@
 
   var MAX_PARTICIPANTS = 12;
   var PARTICIPANT_NAME_MAX = 16;
+  var SELF_NAME = '나';
 
   function makeParticipant(name, id) {
     return { id: id || uid('pa'), name: String(name == null ? '' : name).trim().slice(0, PARTICIPANT_NAME_MAX) };
@@ -442,6 +443,42 @@
     if (trip.participants.some(function (p) { return p.name === n; })) return { ok: false, error: '이미 있는 이름이에요.' };
     var p = makeParticipant(n);
     trip.participants.push(p);
+    trip.settledTransfers = [];
+    return { ok: true, participant: p };
+  }
+
+  /* 이름 하나를 추가하되, 참여자가 아직 0명이고 이름이 '나'가 아니면
+   * '나'를 맨 앞에 자동으로 함께 넣어 2명 정산이 바로 켜지게 한다.
+   * ('나' 자체를 넣으면 '나' 1명만 추가) */
+  function addParticipantWithSelf(trip, name) {
+    if (!trip) return { ok: false, error: '여행이 없어요.' };
+    if (!Array.isArray(trip.participants)) trip.participants = [];
+    var n = String(name == null ? '' : name).trim().replace(/\s+/g, ' ');
+    if (!n) return { ok: false, error: '이름을 입력해 주세요.' };
+    if (n.length > PARTICIPANT_NAME_MAX) return { ok: false, error: '이름은 ' + PARTICIPANT_NAME_MAX + '자까지 쓸 수 있어요.' };
+    if (trip.participants.length >= MAX_PARTICIPANTS) return { ok: false, error: '함께한 사람은 ' + MAX_PARTICIPANTS + '명까지 넣을 수 있어요.' };
+    if (trip.participants.some(function (p) { return p.name === n; })) return { ok: false, error: '이미 있는 이름이에요.' };
+    var autoSelf = trip.participants.length === 0 && n !== SELF_NAME;
+    if (autoSelf) {
+      var self = addParticipant(trip, SELF_NAME);
+      if (!self.ok) return self;
+    }
+    var res = addParticipant(trip, n);
+    res.addedSelf = autoSelf;
+    return res;
+  }
+
+  /* 참여자가 '나' 없이 1명만 있을 때(예: '남편'만 저장된 여행) 맨 앞에 '나'를 넣어 2명 정산을 연다.
+   * 기본 결제자(첫 번째 참여자)가 '나'가 되어, 결제자를 안 정한 지출은 '나' 결제로 계산된다. */
+  function addSelfParticipant(trip) {
+    if (!trip) return { ok: false, error: '여행이 없어요.' };
+    if (!Array.isArray(trip.participants)) trip.participants = [];
+    if (trip.participants.some(function (p) { return p.name === SELF_NAME; })) {
+      return { ok: false, error: "'나'는 이미 함께한 사람에 있어요." };
+    }
+    if (trip.participants.length >= MAX_PARTICIPANTS) return { ok: false, error: '함께한 사람은 ' + MAX_PARTICIPANTS + '명까지 넣을 수 있어요.' };
+    var p = makeParticipant(SELF_NAME);
+    trip.participants.unshift(p);
     trip.settledTransfers = [];
     return { ok: true, participant: p };
   }
@@ -1535,9 +1572,10 @@
     normalizeState: normalizeState, defaultPrefs: defaultPrefs, emptyState: emptyState,
     createExampleTrip: createExampleTrip, createExampleState: createExampleState,
     buildCSV: buildCSV,
-    MAX_PARTICIPANTS: MAX_PARTICIPANTS, PARTICIPANT_NAME_MAX: PARTICIPANT_NAME_MAX,
+    MAX_PARTICIPANTS: MAX_PARTICIPANTS, PARTICIPANT_NAME_MAX: PARTICIPANT_NAME_MAX, SELF_NAME: SELF_NAME,
     makeParticipant: makeParticipant, normalizeParticipants: normalizeParticipants, findParticipant: findParticipant,
-    addParticipant: addParticipant, renameParticipant: renameParticipant, removeParticipant: removeParticipant,
+    addParticipant: addParticipant, addParticipantWithSelf: addParticipantWithSelf, addSelfParticipant: addSelfParticipant,
+    renameParticipant: renameParticipant, removeParticipant: removeParticipant,
     sanitizeExpenseShares: sanitizeExpenseShares, setParticipants: setParticipants,
     computeSettlement: computeSettlement, isSettlementDone: isSettlementDone, buildSettlementText: buildSettlementText,
     SHARE_MAX_URL: SHARE_MAX_URL, SHARE_PREFIX: SHARE_PREFIX,

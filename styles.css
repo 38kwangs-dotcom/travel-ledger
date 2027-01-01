@@ -279,6 +279,7 @@ body.no-trip #main { padding-bottom: 24px; }
 }
 .no-data .icon { width: 30px; height: 30px; color: var(--line-strong); display: block; margin: 0 auto 8px; }
 .no-data b { display: block; font-size: 15px; color: var(--ink); margin-bottom: 2px; }
+.no-data strong { color: var(--ink); font-weight: 800; }
 .no-data .btn { margin-top: 14px; }
 
 /* ---------- 통계 ---------- */

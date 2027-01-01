@@ -474,8 +474,17 @@
     '</section>';
 
     if (parts.length < 2) {
-      html += '<div class="no-data"><svg class="icon"><use href="#i-users"/></svg><b>같이 간 사람을 추가하면 1/N 정산을 자동으로 계산해요</b>위에 이름을 넣고 <b>추가</b>를 누르면 누가 누구에게 얼마 보낼지 바로 알려 드려요.' +
-        '<div><button class="btn primary" type="button" data-settle-action="focus-add"><svg class="icon"><use href="#i-plus"/></svg>함께한 사람 추가</button></div></div>';
+      var solo = parts.length === 1 ? parts[0] : null;
+      if (solo && solo.name !== TL.SELF_NAME) {
+        /* '나' 없이 1명만 들어 있는 여행 — 원탭으로 '나'를 넣어 2명 정산을 연다 */
+        html += '<div class="no-data"><svg class="icon"><use href="#i-users"/></svg>' +
+          '<b>현재 ' + esc(solo.name) + ' 1명만 들어 있어요.</b>' +
+          '<strong>' + "'나'" + '</strong>를 추가하면 2명 정산을 바로 계산해요.' +
+          '<div><button class="btn primary" type="button" data-settle-action="add-self"><svg class="icon"><use href="#i-plus"/></svg>' + "'나' 추가하고 바로 정산하기" + '</button></div></div>';
+      } else {
+        html += '<div class="no-data"><svg class="icon"><use href="#i-users"/></svg><b>같이 간 사람을 추가하면 1/N 정산을 자동으로 계산해요</b>위에 이름을 넣고 <strong>추가</strong>를 누르면 누가 누구에게 얼마 보낼지 바로 알려 드려요.' +
+          '<div><button class="btn primary" type="button" data-settle-action="focus-add"><svg class="icon"><use href="#i-plus"/></svg>함께한 사람 추가</button></div></div>';
+      }
       host.innerHTML = html;
       return;
     }
@@ -535,7 +544,7 @@
 
   function settleAddParticipant(trip) {
     var input = $('settlePaInput');
-    var res = TL.addParticipant(trip, input ? input.value : '');
+    var res = TL.addParticipantWithSelf(trip, input ? input.value : '');
     if (!res.ok) {
       var err = $('settlePaErr');
       if (err) err.textContent = res.error;
@@ -547,7 +556,19 @@
     renderAll();
     var next = $('settlePaInput');
     if (next) next.focus();
-    showToast('함께한 사람에 ' + res.participant.name + ' 추가했어요');
+    showToast(res.addedSelf
+      ? "'나'도 함께 넣어 2명 정산을 켰어요! 이름은 바꿀 수 있어요"
+      : '함께한 사람에 ' + res.participant.name + ' 추가했어요', res.addedSelf ? { duration: 3400 } : undefined);
+  }
+
+  /* '나' 없이 1명만 있는 여행에서 원탭으로 '나'를 맨 앞에 추가 */
+  function settleAddSelf(trip) {
+    var res = TL.addSelfParticipant(trip);
+    if (!res.ok) { showToast(res.error, { duration: 2800 }); return; }
+    trip.updatedAt = Date.now();
+    persist();
+    renderAll();
+    showToast("'나'도 함께 넣어 2명 정산을 켰어요! 이름은 바꿀 수 있어요", { duration: 3400 });
   }
 
   function requestRemoveParticipant(trip, id) {
@@ -1825,7 +1846,8 @@
     }).join('');
   }
 
-  /* 여행 폼의 참여자 칸에 이름 추가 (잼표로 여러 명 한 번에 가능) */
+  /* 여행 폼의 참여자 칸에 이름 추가 (쉼표로 여러 명 한 번에 가능).
+   * 참여자가 아직 0명이고 '나'가 아닌 이름을 넣으면 '나'를 맨 앞에 자동으로 함께 넣는다. */
   function addTfParticipant() {
     var tf = ui.tripForm;
     if (!tf) return;
@@ -1833,17 +1855,24 @@
     var names = String(input.value || '').split(/[,\n]/).map(function (s) { return s.trim().replace(/\s+/g, ' '); }).filter(Boolean);
     $('errTfPa').textContent = '';
     if (!names.length) { $('errTfPa').textContent = '이름을 입력해 주세요.'; input.focus(); return; }
+    if (!Array.isArray(tf.participants)) tf.participants = [];
+    var autoSelf = tf.participants.length === 0 && names.indexOf(TL.SELF_NAME) === -1;
+    var nextCount = tf.participants.length + (autoSelf ? 1 : 0);
+    /* 먼저 전부 검사한 뒤에 목록을 바꾼다 */
+    var seen = tf.participants.map(function (p) { return p.name; });
     for (var i = 0; i < names.length; i++) {
       var n = names[i];
       if (n.length > TL.PARTICIPANT_NAME_MAX) { $('errTfPa').textContent = '이름은 ' + TL.PARTICIPANT_NAME_MAX + '자까지 쓸 수 있어요.'; return; }
-      var dup = tf.participants.some(function (p) { return p.name === n; });
-      if (dup) { $('errTfPa').textContent = '이미 있는 이름이에요: ' + n; return; }
-      if (tf.participants.length >= TL.MAX_PARTICIPANTS) { $('errTfPa').textContent = '함께한 사람은 ' + TL.MAX_PARTICIPANTS + '명까지 넣을 수 있어요.'; return; }
-      tf.participants.push(TL.makeParticipant(n));
+      if (seen.indexOf(n) !== -1) { $('errTfPa').textContent = '이미 있는 이름이에요: ' + n; return; }
+      if (nextCount >= TL.MAX_PARTICIPANTS) { $('errTfPa').textContent = '함께한 사람은 ' + TL.MAX_PARTICIPANTS + '명까지 넣을 수 있어요.'; return; }
+      seen.push(n); nextCount++;
     }
+    if (autoSelf) tf.participants.push(TL.makeParticipant(TL.SELF_NAME));
+    for (var j = 0; j < names.length; j++) tf.participants.push(TL.makeParticipant(names[j]));
     input.value = '';
     renderTfParticipants();
     input.focus();
+    if (autoSelf) showToast("'나'도 함께 넣어 2명 정산을 켰어요! 이름은 바꿀 수 있어요", { duration: 3400 });
   }
 
   function submitTrip() {
@@ -2322,6 +2351,7 @@
       if (!trip) return;
       var action = b.getAttribute('data-settle-action');
       if (action === 'add-participant') settleAddParticipant(trip);
+      else if (action === 'add-self') settleAddSelf(trip);
       else if (action === 'focus-add') { var inp = $('settlePaInput'); if (inp) inp.focus(); }
       else if (action === 'remove-participant') requestRemoveParticipant(trip, b.getAttribute('data-id'));
       else if (action === 'toggle-transfer') toggleTransferDone(trip, b.getAttribute('data-key'));
