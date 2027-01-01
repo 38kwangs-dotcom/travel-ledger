@@ -288,6 +288,7 @@
       '<span class="exp-main">' +
         '<span class="exp-line1"><span class="exp-cat">' + esc(cat.label) + '</span>' +
           '<span class="pill method-' + e.method + '"><i></i>' + esc(met.label) + '</span>' +
+          (e.excludeFromSettlement === true ? '<span class="pill excl-pill">정산 제외</span>' : '') +
           (e.receipt ? '<span class="exp-rc" aria-label="영수증 사진 있음"><svg class="icon"><use href="#i-receipt"/></svg></span>' : '') +
         '</span>' +
         (memoText ? '<span class="exp-memo">' + esc(memoText) + '</span>' : '') +
@@ -500,13 +501,16 @@
         '<div><span>1인당 평균</span><strong>' + TL.formatKRW(s.perPerson) + '</strong></div>' +
         '<div><span>참여자</span><strong>' + s.participantCount + '명</strong></div>' +
         '<div><span>지출</span><strong>' + s.count + '건</strong></div>' +
-      '</div></section>';
+      '</div>' +
+      (s.excludedCount > 0 ? '<p class="settle-excluded">정산 제외 ' + s.excludedCount + '건 · ' + TL.formatKRW(s.excludedKRW) + '</p>' : '') +
+    '</section>';
 
     /* 누가 누구에게 얼마 */
     html += '<section class="stat-card" aria-label="보낼 돈"><div class="stat-head"><h3 class="stat-title">누가 누구에게</h3><span class="stat-sub">' +
       (s.transfers.length ? '최소 ' + s.transfers.length + '번 송금 · 완료 체크는 이 기기에만 저장' : '정산 완료') + '</span></div>';
     if (!s.transfers.length) {
-      html += '<div class="settle-done-note"><svg class="icon"><use href="#i-check"/></svg><span>정산할 돈이 없어요. 모두 똑같이 냈어요.</span></div>';
+      var doneMsg = (s.count === 0 && s.excludedCount > 0) ? '정산에서 제외한 지출만 있어요. 정산할 돈이 없어요.' : '정산할 돈이 없어요. 모두 똑같이 냈어요.';
+      html += '<div class="settle-done-note"><svg class="icon"><use href="#i-check"/></svg><span>' + doneMsg + '</span></div>';
     } else {
       html += '<div class="transfer-list">' + s.transfers.map(function (t) {
         var done = doneList.indexOf(t.key) !== -1;
@@ -574,7 +578,7 @@
   function requestRemoveParticipant(trip, id) {
     var p = TL.findParticipant(trip, id);
     if (!p) return;
-    var paidCount = trip.expenses.filter(function (e) { return e.payer === id; }).length;
+    var paidCount = trip.expenses.filter(function (e) { return e.payer === id && e.excludeFromSettlement !== true; }).length;
     confirmDialog({
       title: '함께한 사람에서 뺄까요?',
       message: '‘' + p.name + '’을 빼면 이 사람이 결제한 지출' + (paidCount ? ' ' + paidCount + '건' : '') + '은 첫 번째 참여자 결제로 바뀌고, 나눌 사람에서도 빠져요.',
@@ -721,6 +725,7 @@
         date: exp.date, category: exp.category, method: exp.method, memo: exp.memo || '',
         payer: expPayer || defaultPayer,
         split: Array.isArray(exp.split) && exp.split.length ? exp.split.slice() : null,
+        excludeFromSettlement: exp.excludeFromSettlement === true,
         receipt: exp.receipt ? { thumb: exp.receipt.img } : null, saveReceipt: true,
         currency: code, ocr: newOcrSlot()
       };
@@ -732,7 +737,7 @@
         entryCurrency: region === 'kr' ? 'kr' : 'local',
         amountText: '', date: defaultExpenseDate(trip), category: state.prefs.category || 'food',
         method: state.prefs.method || 'card', memo: '',
-        payer: defaultPayer, split: null,
+        payer: defaultPayer, split: null, excludeFromSettlement: false,
         receipt: null, saveReceipt: true,
         currency: region === 'kr' ? 'KRW' : trip.currency, ocr: newOcrSlot()
       };
@@ -845,6 +850,13 @@
       var on = allOn || !!splitSet[p.id];
       return '<button type="button" class="pick-chip' + (on ? ' active' : '') + '" data-splitter="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '"><svg class="icon"><use href="#i-check"/></svg>' + esc(p.name) + '</button>';
     }).join('');
+
+    /* 정산에서 제외 토글 — 켜면 결제자·나눌 사람 칸을 흐리게 하고(선택은 그대로 보관) */
+    var excluded = f.excludeFromSettlement === true;
+    $('excludeToggle').setAttribute('aria-checked', excluded ? 'true' : 'false');
+    $('splitBlock').classList.toggle('is-excluded', excluded);
+    $('splitFieldsBody').setAttribute('aria-hidden', excluded ? 'true' : 'false');
+
     updateSplitHint();
   }
 
@@ -864,6 +876,10 @@
     var m = splitMemberCount(trip, f);
     var all = !f.split;
     $('splitCount').textContent = all ? ('전체 ' + parts.length + '명 균등') : (m + '명');
+    if (f.excludeFromSettlement === true) {
+      $('splitHint').textContent = '정산에서 빼요. 여행 총액·통계에는 그대로 남아요.';
+      return;
+    }
 
     var amt = TL.parseAmountInput(f.amountText);
     var krw = null;
@@ -1043,11 +1059,13 @@
         f.split.forEach(function (id) {
           for (var k = 0; k < parts.length; k++) if (parts[k].id === id && cleanSplit.indexOf(id) === -1) { cleanSplit.push(id); return; }
         });
-        if (!cleanSplit.length) { cleanSplit = null; errors.split = '나눌 사람을 최소 1명 골라 주세요.'; }
+        if (!cleanSplit.length) { cleanSplit = null; if (f.excludeFromSettlement !== true) errors.split = '나눌 사람을 최소 1명 골라 주세요.'; }
         else if (cleanSplit.length === parts.length) cleanSplit = null;
       }
       payload.split = cleanSplit;
-    } else { payload.payer = null; payload.split = null; }
+      var excluded = f.excludeFromSettlement === true;
+      payload.excludeFromSettlement = excluded;
+    } else { payload.payer = null; payload.split = null; payload.excludeFromSettlement = false; }
     var v = TL.validateExpense(payload, trip);
     Object.keys(v.errors).forEach(function (k) { if (!errors[k]) errors[k] = v.errors[k]; });
     if (Object.keys(errors).length) { showExpenseErrors(errors); return; }
@@ -1063,13 +1081,14 @@
       exp.amount = payload.amount; exp.currency = payload.currency; exp.region = payload.region;
       exp.category = payload.category; exp.method = payload.method; exp.date = payload.date; exp.memo = payload.memo;
       exp.payer = payload.payer; exp.split = payload.split;
+      exp.excludeFromSettlement = payload.excludeFromSettlement === true;
       exp.receipt = receipt;
       targetExpense = exp;
     } else {
       var ne = TL.makeExpense({
         date: payload.date, region: payload.region, category: payload.category, method: payload.method,
         amount: payload.amount, currency: payload.currency, memo: payload.memo,
-        payer: payload.payer, split: payload.split, receipt: receipt
+        payer: payload.payer, split: payload.split, excludeFromSettlement: payload.excludeFromSettlement === true, receipt: receipt
       });
       trip.expenses.push(ne);
       targetExpense = ne;
@@ -2183,6 +2202,13 @@
       var trip = currentTrip(), f = ui.expenseForm;
       if (!trip || !f) return;
       f.split = null;
+      $('errSplit').textContent = '';
+      renderSplitFields(trip, f);
+    });
+    $('excludeToggle').addEventListener('click', function () {
+      var trip = currentTrip(), f = ui.expenseForm;
+      if (!trip || !f) return;
+      f.excludeFromSettlement = f.excludeFromSettlement !== true;
       $('errSplit').textContent = '';
       renderSplitFields(trip, f);
     });
