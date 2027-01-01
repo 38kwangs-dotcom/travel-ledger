@@ -74,6 +74,19 @@ python3 -m http.server 8000
 node tests/core.test.js
 ```
 
+### 배포
+
+- GitHub Pages는 이 저장소의 **`gh-pages` 브랜치 루트**를 그대로 올려요(빌드 없음).
+- `main`과 `gh-pages`의 사이트 파일은 서로 같아야 해요. 고친 뒤에는 두 브랜치 모두 push:
+
+```bash
+git add -A && git commit -m "…" && git push origin main
+git checkout gh-pages && git checkout main -- . && git commit -am "사이트 갱신" && git push origin gh-pages
+git checkout main
+```
+
+- 오프라인 캐시(`sw.js`)를 바꿨다면 첫 줄의 `CACHE = 'travel-ledger-vN'` 숫자를 올려 주세요.
+
 기여·오류 제보는 이 저장소의 Issue로 남겨 주세요.
 
 ## 개인정보
