@@ -62,7 +62,10 @@
     filterMethod: 'all',
     expenseForm: null,
     tripForm: null,
-    lastDeleted: null
+    lastDeleted: null,
+    lastPayer: null,
+    shareUrl: '',
+    pendingImport: null
   };
   var confirmResolve = null;
   var sheetStack = [];
@@ -206,6 +209,7 @@
     renderList(trip);
     applyView();
     if (ui.view === 'stats') renderStats(trip);
+    else if (ui.view === 'settle') renderSettle(trip);
   }
 
   function renderTripSwitch(trip) {
@@ -269,14 +273,24 @@
       if (TL.expenseHasRate(e, trip)) sub = TL.formatKRW(TL.expenseKRW(e, trip));
       else { sub = '환율 필요'; subClass = ' warn'; }
     }
-    return '<button type="button" class="exp" data-action="edit-expense" data-id="' + esc(e.id) + '" aria-label="' + esc(cat.label + ' ' + main + (e.memo ? ' ' + e.memo : '') + ' 수정') + '">' +
+    /* 참여자가 2명 이상이면 누가 결제했는지 메모 줄 앞에 작게 */
+    var who = '';
+    var parts = trip.participants || [];
+    if (parts.length >= 2) {
+      var payer = null;
+      for (var pi = 0; pi < parts.length; pi++) if (parts[pi].id === e.payer) { payer = parts[pi]; break; }
+      if (!payer) payer = parts[0];
+      who = payer.name + ' 결제';
+    }
+    var memoText = who ? (who + (e.memo ? ' · ' + e.memo : '')) : (e.memo || '');
+    return '<button type="button" class="exp" data-action="edit-expense" data-id="' + esc(e.id) + '" aria-label="' + esc(cat.label + ' ' + main + (memoText ? ' ' + memoText : '') + ' 수정') + '">' +
       '<span class="exp-icon cat-' + e.category + '"><svg class="icon"><use href="#i-' + (CAT_ICON[e.category] || 'more') + '"/></svg></span>' +
       '<span class="exp-main">' +
         '<span class="exp-line1"><span class="exp-cat">' + esc(cat.label) + '</span>' +
           '<span class="pill method-' + e.method + '"><i></i>' + esc(met.label) + '</span>' +
           (e.receipt ? '<span class="exp-rc" aria-label="영수증 사진 있음"><svg class="icon"><use href="#i-receipt"/></svg></span>' : '') +
         '</span>' +
-        (e.memo ? '<span class="exp-memo">' + esc(e.memo) + '</span>' : '') +
+        (memoText ? '<span class="exp-memo">' + esc(memoText) + '</span>' : '') +
       '</span>' +
       '<span class="exp-amt"><span class="exp-amt-main">' + main + '</span>' + (sub ? '<span class="exp-amt-sub' + subClass + '">' + sub + '</span>' : '') + '</span>' +
     '</button>';
@@ -318,17 +332,20 @@
   }
 
   function applyView() {
-    var list = ui.view === 'list';
+    var list = ui.view === 'list', stats = ui.view === 'stats', settle = ui.view === 'settle';
     $('viewList').classList.toggle('hidden', !list);
-    $('viewStats').classList.toggle('hidden', list);
+    $('viewStats').classList.toggle('hidden', !stats);
+    $('viewSettle').classList.toggle('hidden', !settle);
     $('segList').setAttribute('aria-selected', list ? 'true' : 'false');
-    $('segStats').setAttribute('aria-selected', list ? 'false' : 'true');
+    $('segStats').setAttribute('aria-selected', stats ? 'true' : 'false');
+    $('segSettle').setAttribute('aria-selected', settle ? 'true' : 'false');
   }
   function setView(v) {
-    ui.view = v === 'stats' ? 'stats' : 'list';
+    ui.view = v === 'stats' ? 'stats' : (v === 'settle' ? 'settle' : 'list');
     applyView();
     var t = currentTrip();
     if (ui.view === 'stats' && t) renderStats(t);
+    else if (ui.view === 'settle' && t) renderSettle(t);
   }
 
   function legendRow(color, name, sub, krw, pct) {
@@ -407,6 +424,242 @@
   }
 
   /* ================================================================== *
+   *  정산 탭 — 참여자 관리 · 1/N 정산 · 카톡 공유 · 공유 링크
+   * ================================================================== */
+
+  function canNativeShare() {
+    return typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  }
+
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      function fallback() {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text; ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed'; ta.style.top = '0'; ta.style.left = '0'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+          var ok = document.execCommand('copy');
+          ta.remove();
+          resolve(!!ok);
+        } catch (e) { resolve(false); }
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { resolve(true); }, fallback);
+      } else fallback();
+    });
+  }
+
+  function participantInitial(name) {
+    var s = String(name || '').trim();
+    return s ? s.charAt(0) : '?';
+  }
+
+  function renderSettle(trip) {
+    var host = $('settleBody');
+    if (!host) return;
+    var parts = trip.participants || [];
+    var html = '';
+
+    /* 함께한 사람 관리 카드 */
+    html += '<section class="stat-card settle-card" aria-label="함께한 사람">' +
+      '<div class="stat-head"><h3 class="stat-title">함께한 사람</h3><span class="stat-sub">' + (parts.length ? parts.length + '명 · 이름을 고치거나 뺄 수 있어요' : '아직 없어요') + '</span></div>' +
+      (parts.length ? '<div class="pa-list">' + parts.map(function (p) {
+        return '<div class="pa-row"><span class="pa-avatar" aria-hidden="true">' + esc(participantInitial(p.name)) + '</span>' +
+          '<input class="pa-name-input" type="text" maxlength="' + TL.PARTICIPANT_NAME_MAX + '" value="' + esc(p.name) + '" data-pa-input="' + esc(p.id) + '" aria-label="' + esc(p.name) + ' 이름 수정" autocomplete="off">' +
+          '<button class="icon-btn sm" type="button" data-settle-action="remove-participant" data-id="' + esc(p.id) + '" aria-label="' + esc(p.name) + ' 빼기"><svg class="icon"><use href="#i-close"/></svg></button></div>';
+      }).join('') + '</div>' : '') +
+      '<div class="pa-add-row"><input class="input" id="settlePaInput" type="text" maxlength="' + TL.PARTICIPANT_NAME_MAX + '" placeholder="이름 (예: 친구A)" enterkeyhint="done" autocomplete="off" aria-label="함께한 사람 이름"><button class="btn soft" type="button" data-settle-action="add-participant"><svg class="icon"><use href="#i-plus"/></svg>추가</button></div>' +
+      '<p class="field-error" id="settlePaErr"></p>' +
+    '</section>';
+
+    if (parts.length < 2) {
+      html += '<div class="no-data"><svg class="icon"><use href="#i-users"/></svg><b>같이 간 사람을 추가하면 1/N 정산을 자동으로 계산해요</b>위에 이름을 넣고 <b>추가</b>를 누르면 누가 누구에게 얼마 보낼지 바로 알려 드려요.' +
+        '<div><button class="btn primary" type="button" data-settle-action="focus-add"><svg class="icon"><use href="#i-plus"/></svg>함께한 사람 추가</button></div></div>';
+      host.innerHTML = html;
+      return;
+    }
+
+    var s = TL.computeSettlement(trip);
+    var doneList = Array.isArray(trip.settledTransfers) ? trip.settledTransfers : [];
+
+    /* 총액 · 1인당 평균 카드 */
+    html += '<section class="settle-total-card" aria-label="정산 요약">' +
+      '<p class="settle-kicker">나눠낼 총액 (원화 기준)</p>' +
+      '<p class="settle-total">' + TL.formatNumber(s.totalKRW, 0) + '<span>원</span></p>' +
+      '<div class="settle-facts">' +
+        '<div><span>1인당 평균</span><strong>' + TL.formatKRW(s.perPerson) + '</strong></div>' +
+        '<div><span>참여자</span><strong>' + s.participantCount + '명</strong></div>' +
+        '<div><span>지출</span><strong>' + s.count + '건</strong></div>' +
+      '</div></section>';
+
+    /* 누가 누구에게 얼마 */
+    html += '<section class="stat-card" aria-label="보낼 돈"><div class="stat-head"><h3 class="stat-title">누가 누구에게</h3><span class="stat-sub">' +
+      (s.transfers.length ? '최소 ' + s.transfers.length + '번 송금 · 완료 체크는 이 기기에만 저장' : '정산 완료') + '</span></div>';
+    if (!s.transfers.length) {
+      html += '<div class="settle-done-note"><svg class="icon"><use href="#i-check"/></svg><span>정산할 돈이 없어요. 모두 똑같이 냈어요.</span></div>';
+    } else {
+      html += '<div class="transfer-list">' + s.transfers.map(function (t) {
+        var done = doneList.indexOf(t.key) !== -1;
+        return '<div class="transfer-row' + (done ? ' done' : '') + '">' +
+          '<button type="button" class="transfer-check" role="checkbox" aria-checked="' + (done ? 'true' : 'false') + '" aria-label="' + esc(t.fromName + ' → ' + t.toName + ' ' + TL.formatKRW(t.amount) + ' 송금 완료') + '" data-settle-action="toggle-transfer" data-key="' + esc(t.key) + '"><svg class="icon"><use href="#i-check"/></svg></button>' +
+          '<div class="transfer-body"><p class="transfer-who"><b>' + esc(t.fromName) + '</b><svg class="icon"><use href="#i-arrow-right"/></svg><b>' + esc(t.toName) + '</b>' +
+            (done ? '<span class="transfer-state">송금 완료</span>' : '') + '</p>' +
+          '<p class="transfer-amt">' + TL.formatKRW(t.amount) + '</p></div></div>';
+      }).join('') + '</div>';
+    }
+    html += '</section>';
+
+    /* 사람별 요약표 */
+    html += '<section class="stat-card" aria-label="사람별 정산"><div class="stat-head"><h3 class="stat-title">사람별 정산</h3><span class="stat-sub">단위: 원 · 원화 환산 기준</span></div>' +
+      '<table class="settle-table"><thead><tr><th>이름</th><th>낸 돈</th><th>부담할 돈</th><th>차액</th></tr></thead><tbody>' +
+      s.people.map(function (p) {
+        var cls = p.balance > 0 ? 'plus' : (p.balance < 0 ? 'minus' : 'zero');
+        var sign = p.balance > 0 ? '+' : (p.balance < 0 ? '-' : '');
+        var label = p.balance > 0 ? '받을 돈' : (p.balance < 0 ? '보낼 돈' : '없음');
+        return '<tr><th scope="row">' + esc(p.name) + '</th><td>' + TL.formatNumber(p.paid, 0) + '</td><td>' + TL.formatNumber(p.share, 0) + '</td>' +
+          '<td class="diff ' + cls + '"><b>' + sign + TL.formatNumber(Math.abs(p.balance), 0) + '</b><small>' + label + '</small></td></tr>';
+      }).join('') + '</tbody></table>' +
+      '<p class="field-hint">부담할 돈은 지출마다 나눌 사람 수로 똑같이 나눈 금액이에요. 나눠떨어지지 않는 1원은 결제자 쪽에 붙여 합계가 딱 맞아요.</p></section>';
+
+    /* 공유 */
+    html += '<section class="settle-share" aria-label="공유">' +
+      '<button class="btn soft block" type="button" data-settle-action="copy-summary"><svg class="icon"><use href="#i-receipt"/></svg>정산 요약 복사 (카톡 공유용)</button>' +
+      (canNativeShare() ? '<button class="btn soft block" type="button" data-settle-action="share-summary"><svg class="icon"><use href="#i-share"/></svg>공유 시트로 보내기</button>' : '') +
+      '<button class="btn primary block" type="button" data-settle-action="share-link"><svg class="icon"><use href="#i-link"/></svg>여행 링크 공유하기</button>' +
+      '<p class="share-note"><svg class="icon inline"><use href="#i-info"/></svg><span>링크를 열면 받은 사람 폰에 따로 저장돼요 (실시간 동시 편집은 안 됨)</span></p>' +
+    '</section>';
+
+    host.innerHTML = html;
+  }
+
+  function settleAddParticipant(trip) {
+    var input = $('settlePaInput');
+    var res = TL.addParticipant(trip, input ? input.value : '');
+    if (!res.ok) {
+      var err = $('settlePaErr');
+      if (err) err.textContent = res.error;
+      if (input) input.focus();
+      return;
+    }
+    trip.updatedAt = Date.now();
+    persist();
+    renderAll();
+    var next = $('settlePaInput');
+    if (next) next.focus();
+    showToast('함께한 사람에 ' + res.participant.name + ' 추가했어요');
+  }
+
+  function requestRemoveParticipant(trip, id) {
+    var p = TL.findParticipant(trip, id);
+    if (!p) return;
+    var paidCount = trip.expenses.filter(function (e) { return e.payer === id; }).length;
+    confirmDialog({
+      title: '함께한 사람에서 뺄까요?',
+      message: '‘' + p.name + '’을 빼면 이 사람이 결제한 지출' + (paidCount ? ' ' + paidCount + '건' : '') + '은 첫 번째 참여자 결제로 바뀌고, 나눌 사람에서도 빠져요.',
+      okLabel: '빼기', danger: true
+    }).then(function (ok) {
+      if (!ok) return;
+      var t = currentTrip();
+      if (!t) return;
+      TL.removeParticipant(t, id);
+      t.updatedAt = Date.now();
+      persist();
+      renderAll();
+      showToast('함께한 사람에서 뺐어요');
+    });
+  }
+
+  function toggleTransferDone(trip, key) {
+    if (!key) return;
+    if (!Array.isArray(trip.settledTransfers)) trip.settledTransfers = [];
+    var i = trip.settledTransfers.indexOf(key);
+    if (i >= 0) trip.settledTransfers.splice(i, 1); else trip.settledTransfers.push(key);
+    persist();
+    renderSettle(trip);
+  }
+
+  function copySettlementSummary(trip) {
+    if (!trip) return;
+    if (!(trip.participants || []).length || trip.participants.length < 2) {
+      showToast('함께한 사람이 2명 이상일 때 정산 요약을 만들 수 있어요');
+      return;
+    }
+    var text = TL.buildSettlementText(trip);
+    copyText(text).then(function (ok) {
+      showToast(ok ? '정산 요약을 복사했어요. 카톡에 붙여넣어 보내세요' : '복사하지 못했어요. 잠시 후 다시 해 주세요', { duration: 3000 });
+    });
+  }
+
+  function nativeShareSummary(trip) {
+    if (!trip || !canNativeShare()) return;
+    try {
+      navigator.share({ title: trip.name + ' 정산', text: TL.buildSettlementText(trip) }).catch(function () { /* 취소 포함 */ });
+    } catch (e) { showToast('공유 시트를 열지 못했어요'); }
+  }
+
+  function startShareLink() {
+    var trip = currentTrip();
+    if (!trip) { showToast('공유할 여행이 없어요'); return; }
+    showToast('공유 링크를 만드는 중…', { duration: 1400 });
+    TL.encodeShareCode(trip).then(function (code) {
+      var url = TL.shareUrl(location.href, code);
+      ui.shareUrl = url;
+      openShareSheet(url, trip);
+    }).catch(function () { showToast('공유 링크를 만들지 못했어요'); });
+  }
+
+  function openShareSheet(url, trip) {
+    var tooLong = url.length > TL.SHARE_MAX_URL;
+    $('shareUrlBox').value = url;
+    $('shareUrlBox').classList.toggle('is-long', tooLong);
+    $('shareAlt').classList.toggle('hidden', !tooLong);
+    $('btnShareCopy').classList.toggle('hidden', tooLong);
+    $('btnShareNative').classList.toggle('hidden', tooLong || !canNativeShare());
+    if (tooLong) {
+      $('shareLead').textContent = '링크가 너무 길어요 (' + TL.formatNumber(url.length, 0) + '자). 카톡에서 잘릴 수 있어요 (권장 ' + TL.formatNumber(TL.SHARE_MAX_URL, 0) + '자 이하). 대신 아래 방법으로 보내 보세요.';
+    } else {
+      $('shareLead').textContent = '여행 링크를 만들었어요 (' + TL.formatNumber(url.length, 0) + '자). 카톡에 붙여넣어 보내 보세요.';
+    }
+    openSheet('shareSheet');
+  }
+
+  function openImportSheet(trip) {
+    ui.pendingImport = trip;
+    var sum = TL.computeSummary(trip);
+    $('importName').textContent = trip.name;
+    $('importMeta').textContent = fmtDot(trip.startDate) + ' – ' + fmtDot(trip.endDate) + ' · ' + trip.expenses.length + '건 · ' + TL.formatKRW(sum.totalKRW);
+    $('importPeople').textContent = trip.participants.length ? ('함께한 사람: ' + trip.participants.map(function (p) { return p.name; }).join(', ')) : '혼자 여행';
+    openSheet('importSheet', { onClose: function () { ui.pendingImport = null; } });
+  }
+
+  function importPendingTrip() {
+    var trip = ui.pendingImport;
+    if (!trip) return;
+    state.trips.push(trip);
+    state.activeTripId = trip.id;
+    ui.filterRegion = 'all'; ui.filterMethod = 'all';
+    ui.pendingImport = null;
+    ui.view = 'list';
+    persist();
+    closeAllSheets();
+    renderAll();
+    showToast('공유받은 여행을 내 목록에 추가했어요', { duration: 3000 });
+  }
+
+  /* 주소의 #share=... 링크를 읽어 가져오기 확인 시트를 띄운다 (내 데이터는 건드리지 않음) */
+  function importFromHash() {
+    var code = TL.shareCodeFromHash(location.hash);
+    if (!code) return;
+    try { history.replaceState(history.state, '', location.pathname + location.search); } catch (e) { /* noop */ }
+    TL.decodeShareCode(code).then(function (payload) {
+      var trip = payload ? TL.payloadToTrip(payload) : null;
+      if (!trip) { showToast('공유 링크를 읽을 수 없어요. 링크가 잘렸는지 확인해 주세요', { duration: 3600 }); return; }
+      openImportSheet(trip);
+    });
+  }
+
+  /* ================================================================== *
    *  지출 추가/수정
    * ================================================================== */
 
@@ -427,16 +680,26 @@
     var trip = currentTrip();
     if (!trip) return;
     stopOcr();
+    var parts = trip.participants || [];
+    var defaultPayer = null;
+    if (parts.length) {
+      defaultPayer = parts[0].id;
+      for (var lp = 0; lp < parts.length; lp++) if (parts[lp].id === ui.lastPayer) { defaultPayer = ui.lastPayer; break; }
+    }
     var form;
     if (mode === 'edit') {
       var exp = findExpense(trip, opts.expenseId);
       if (!exp) return;
       var code = exp.region === 'kr' ? 'KRW' : (exp.currency || trip.currency);
+      var expPayer = null;
+      if (exp.payer) for (var ep = 0; ep < parts.length; ep++) if (parts[ep].id === exp.payer) { expPayer = exp.payer; break; }
       form = {
         mode: 'edit', id: exp.id, region: exp.region === 'kr' ? 'kr' : 'local',
         entryCurrency: (exp.region === 'local' && code !== 'KRW') ? 'local' : 'kr',
         amountText: TL.formatNumber(exp.amount, TL.currencyInfo(code).decimals),
         date: exp.date, category: exp.category, method: exp.method, memo: exp.memo || '',
+        payer: expPayer || defaultPayer,
+        split: Array.isArray(exp.split) && exp.split.length ? exp.split.slice() : null,
         receipt: exp.receipt ? { thumb: exp.receipt.img } : null, saveReceipt: true,
         currency: code, ocr: newOcrSlot()
       };
@@ -448,6 +711,7 @@
         entryCurrency: region === 'kr' ? 'kr' : 'local',
         amountText: '', date: defaultExpenseDate(trip), category: state.prefs.category || 'food',
         method: state.prefs.method || 'card', memo: '',
+        payer: defaultPayer, split: null,
         receipt: null, saveReceipt: true,
         currency: region === 'kr' ? 'KRW' : trip.currency, ocr: newOcrSlot()
       };
@@ -519,10 +783,90 @@
     toggleGroup($('methodChips'), 'data-method', f.method);
     if ($('expMemo').value !== f.memo) $('expMemo').value = f.memo;
 
+    renderSplitFields(trip, f);
     renderReceiptPreview();
     $('btnExpenseDelete').classList.toggle('hidden', f.mode !== 'edit');
     $('btnExpenseSaveText').textContent = f.mode === 'edit' ? '수정 저장' : '저장';
     clearExpenseErrors();
+  }
+
+  /* ---------- 지출 폼: 결제한 사람 · 나눌 사람 ---------- */
+
+  function renderSplitFields(trip, f) {
+    var parts = (trip && trip.participants) || [];
+    var show = parts.length >= 2;
+    $('splitBlock').classList.toggle('hidden', !show);
+    if (!show) return;
+
+    var payerExists = false;
+    for (var i = 0; i < parts.length; i++) if (parts[i].id === f.payer) { payerExists = true; break; }
+    if (!payerExists) f.payer = parts[0].id;
+
+    if (Array.isArray(f.split) && f.split.length) {
+      var seen = {};
+      f.split = f.split.filter(function (id) {
+        if (seen[id]) return false;
+        for (var k = 0; k < parts.length; k++) if (parts[k].id === id) { seen[id] = true; return true; }
+        return false;
+      });
+      if (!f.split.length || f.split.length === parts.length) f.split = null;
+    } else f.split = null;
+
+    $('payerChips').innerHTML = parts.map(function (p) {
+      var on = p.id === f.payer;
+      return '<button type="button" class="pick-chip' + (on ? ' active' : '') + '" data-payer="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(p.name) + '</button>';
+    }).join('');
+
+    var splitSet = {};
+    if (f.split) f.split.forEach(function (id) { splitSet[id] = true; });
+    var allOn = !f.split;
+    $('splitChips').innerHTML = parts.map(function (p) {
+      var on = allOn || !!splitSet[p.id];
+      return '<button type="button" class="pick-chip' + (on ? ' active' : '') + '" data-splitter="' + esc(p.id) + '" aria-pressed="' + (on ? 'true' : 'false') + '"><svg class="icon"><use href="#i-check"/></svg>' + esc(p.name) + '</button>';
+    }).join('');
+    updateSplitHint();
+  }
+
+  function splitMemberCount(trip, f) {
+    var parts = (trip && trip.participants) || [];
+    if (!f.split) return parts.length;
+    var n = 0;
+    for (var i = 0; i < parts.length; i++) if (f.split.indexOf(parts[i].id) !== -1) n++;
+    return n;
+  }
+
+  function updateSplitHint() {
+    var trip = currentTrip(), f = ui.expenseForm;
+    if (!trip || !f) return;
+    var parts = trip.participants || [];
+    if (parts.length < 2) return;
+    var m = splitMemberCount(trip, f);
+    var all = !f.split;
+    $('splitCount').textContent = all ? ('전체 ' + parts.length + '명 균등') : (m + '명');
+
+    var amt = TL.parseAmountInput(f.amountText);
+    var krw = null;
+    if (amt != null && amt > 0) {
+      if (f.region === 'kr') krw = Math.round(amt);
+      else {
+        var rate = TL.rateFor(trip, f.currency || trip.currency);
+        if (rate) krw = f.entryCurrency === 'krw' ? Math.round(amt) : TL.toKRW(amt, rate);
+      }
+    }
+    var payerName = '';
+    for (var i = 0; i < parts.length; i++) if (parts[i].id === f.payer) payerName = parts[i].name;
+    var names = [];
+    for (var k = 0; k < parts.length; k++) if (!f.split || f.split.indexOf(parts[k].id) !== -1) names.push(parts[k].name);
+    var prefix = payerName ? payerName + ' 결제 · ' : '';
+    var hint;
+    if (krw != null && krw > 0 && m > 0) {
+      if (all) hint = prefix + m + '명이 나누면 1인당 약 ' + TL.formatKRW(Math.round(krw / m)) + ' (나머지 1원은 결제자)';
+      else if (m === 1) hint = prefix + names[0] + ' 혼자 부담 ' + TL.formatKRW(krw);
+      else hint = prefix + names.join(', ') + ' ' + m + '명이 나누면 1인당 약 ' + TL.formatKRW(Math.round(krw / m));
+    } else {
+      hint = all ? '모두 똑같이 나눠요. 빼고 싶은 사람은 눌러서 해제하세요.' : '고른 ' + m + '명(' + names.join(', ') + ')만 나눠요. 최소 1명은 남아야 해요.';
+    }
+    $('splitHint').textContent = hint;
   }
 
   function rateSentence(rate, code) {
@@ -568,6 +912,7 @@
     $('amountBox').classList.remove('invalid');
     $('errAmount').textContent = '';
     updateConversion();
+    updateSplitHint();
   }
 
   function onExpenseAmountBlur() {
@@ -580,6 +925,7 @@
     f.amountText = TL.formatNumber(TL.roundTo(n, decs), decs);
     $('amountInput').value = f.amountText;
     updateConversion();
+    updateSplitHint();
   }
 
   function runRegionChange(btn) {
@@ -618,13 +964,13 @@
   }
 
   function clearExpenseErrors() {
-    ['errAmount', 'errDate', 'errCategory', 'errMethod', 'expError'].forEach(function (id) { $(id).textContent = ''; });
+    ['errAmount', 'errDate', 'errCategory', 'errMethod', 'errSplit', 'expError'].forEach(function (id) { $(id).textContent = ''; });
     $('amountBox').classList.remove('invalid');
     $('expDate').classList.remove('invalid');
   }
 
   function showExpenseErrors(errors) {
-    var map = { amount: 'errAmount', date: 'errDate', category: 'errCategory', method: 'errMethod' };
+    var map = { amount: 'errAmount', date: 'errDate', category: 'errCategory', method: 'errMethod', split: 'errSplit' };
     Object.keys(errors).forEach(function (k) {
       if (map[k]) $(map[k]).textContent = errors[k];
       else { $('expError').textContent = errors[k]; $('expError').classList.remove('hidden'); }
@@ -664,6 +1010,23 @@
       date: f.date, region: region, category: f.category, method: f.method,
       amount: amount == null ? 0 : amount, currency: code, memo: (f.memo || '').trim().slice(0, 80)
     };
+    var parts = trip.participants || [];
+    if (parts.length >= 2) {
+      var payerOk = false;
+      for (var ppi = 0; ppi < parts.length; ppi++) if (parts[ppi].id === f.payer) { payerOk = true; break; }
+      if (!payerOk) f.payer = parts[0].id;
+      payload.payer = f.payer;
+      var cleanSplit = null;
+      if (Array.isArray(f.split) && f.split.length) {
+        cleanSplit = [];
+        f.split.forEach(function (id) {
+          for (var k = 0; k < parts.length; k++) if (parts[k].id === id && cleanSplit.indexOf(id) === -1) { cleanSplit.push(id); return; }
+        });
+        if (!cleanSplit.length) { cleanSplit = null; errors.split = '나눌 사람을 최소 1명 골라 주세요.'; }
+        else if (cleanSplit.length === parts.length) cleanSplit = null;
+      }
+      payload.split = cleanSplit;
+    } else { payload.payer = null; payload.split = null; }
     var v = TL.validateExpense(payload, trip);
     Object.keys(v.errors).forEach(function (k) { if (!errors[k]) errors[k] = v.errors[k]; });
     if (Object.keys(errors).length) { showExpenseErrors(errors); return; }
@@ -678,16 +1041,19 @@
       if (!exp) return;
       exp.amount = payload.amount; exp.currency = payload.currency; exp.region = payload.region;
       exp.category = payload.category; exp.method = payload.method; exp.date = payload.date; exp.memo = payload.memo;
+      exp.payer = payload.payer; exp.split = payload.split;
       exp.receipt = receipt;
       targetExpense = exp;
     } else {
       var ne = TL.makeExpense({
         date: payload.date, region: payload.region, category: payload.category, method: payload.method,
-        amount: payload.amount, currency: payload.currency, memo: payload.memo, receipt: receipt
+        amount: payload.amount, currency: payload.currency, memo: payload.memo,
+        payer: payload.payer, split: payload.split, receipt: receipt
       });
       trip.expenses.push(ne);
       targetExpense = ne;
     }
+    if (payload.payer) ui.lastPayer = payload.payer;
     trip.updatedAt = Date.now();
     state.prefs = { method: f.method, category: f.category, region: region === 'local' ? 'local' : 'kr' };
 
@@ -1078,7 +1444,7 @@
             (active ? '<span class="badge use">사용 중</span>' : '') +
             (t.isExample ? '<span class="badge example">예시</span>' : '') +
           '</span>' +
-          '<span class="trip-card-meta">' + fmtDot(t.startDate) + ' – ' + fmtDot(t.endDate) + ' · ' + esc(t.currency) + ' · ' + t.expenses.length + '건</span>' +
+          '<span class="trip-card-meta">' + fmtDot(t.startDate) + ' – ' + fmtDot(t.endDate) + ' · ' + esc(t.currency) + ' · ' + t.expenses.length + '건' + ((t.participants || []).length >= 2 ? ' · ' + t.participants.length + '명' : '') + '</span>' +
           '<span class="trip-card-total">' + TL.formatKRW(s.totalKRW) + '</span>' +
         '</button>' +
         '<div class="trip-card-actions">' +
@@ -1396,8 +1762,12 @@
     ui.tripForm = {
       mode: mode, tripId: tripId || null, fromExampleReset: !!opts.fromExampleReset,
       returnToExpense: !!opts.returnToExpense, editingTrip: trip, rateSource: 'none',
-      autoName: mode !== 'edit', presetKey: null, liveDate: '', fxSeq: 0
+      autoName: mode !== 'edit', presetKey: null, liveDate: '', fxSeq: 0,
+      participants: (mode === 'edit' && trip ? trip.participants : []).map(function (p) { return { id: p.id, name: p.name }; })
     };
+    $('tfPaInput').value = '';
+    $('errTfPa').textContent = '';
+    renderTfParticipants();
     $('tripFormTitle').textContent = opts.fromExampleReset ? '내 여행 시작' : (mode === 'edit' ? '여행 정보 수정' : '여행 추가');
 
     var banner = $('tripFormBanner');
@@ -1446,6 +1816,36 @@
     openSheet('tripFormSheet', { focus: $('tfName') });
   }
 
+  function renderTfParticipants() {
+    var tf = ui.tripForm;
+    if (!tf) return;
+    var list = tf.participants || [];
+    $('tfParticipants').innerHTML = list.map(function (p) {
+      return '<span class="pa-chip"><span>' + esc(p.name) + '</span><button type="button" data-tfpa-remove="' + esc(p.id) + '" aria-label="' + esc(p.name) + ' 빼기"><svg class="icon"><use href="#i-close"/></svg></button></span>';
+    }).join('');
+  }
+
+  /* 여행 폼의 참여자 칸에 이름 추가 (잼표로 여러 명 한 번에 가능) */
+  function addTfParticipant() {
+    var tf = ui.tripForm;
+    if (!tf) return;
+    var input = $('tfPaInput');
+    var names = String(input.value || '').split(/[,\n]/).map(function (s) { return s.trim().replace(/\s+/g, ' '); }).filter(Boolean);
+    $('errTfPa').textContent = '';
+    if (!names.length) { $('errTfPa').textContent = '이름을 입력해 주세요.'; input.focus(); return; }
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i];
+      if (n.length > TL.PARTICIPANT_NAME_MAX) { $('errTfPa').textContent = '이름은 ' + TL.PARTICIPANT_NAME_MAX + '자까지 쓸 수 있어요.'; return; }
+      var dup = tf.participants.some(function (p) { return p.name === n; });
+      if (dup) { $('errTfPa').textContent = '이미 있는 이름이에요: ' + n; return; }
+      if (tf.participants.length >= TL.MAX_PARTICIPANTS) { $('errTfPa').textContent = '함께한 사람은 ' + TL.MAX_PARTICIPANTS + '명까지 넣을 수 있어요.'; return; }
+      tf.participants.push(TL.makeParticipant(n));
+    }
+    input.value = '';
+    renderTfParticipants();
+    input.focus();
+  }
+
   function submitTrip() {
     var tf = ui.tripForm;
     if (!tf) return;
@@ -1469,9 +1869,10 @@
       if (changedCurrency) trip.updatedAt = Date.now();
       trip.currency = code;
       if (code !== 'KRW') trip.rates[code] = { unit: unit, krw: krw };
+      TL.setParticipants(trip, tf.participants || []);
       trip.updatedAt = Date.now();
     } else {
-      var nt = TL.makeTrip({ name: data.name, startDate: data.startDate, endDate: data.endDate, currency: code, rateUnit: unit, rateKrw: krw });
+      var nt = TL.makeTrip({ name: data.name, startDate: data.startDate, endDate: data.endDate, currency: code, rateUnit: unit, rateKrw: krw, participants: tf.participants || [] });
       if (tf.fromExampleReset) state.trips = state.trips.filter(function (t) { return !t.isExample; });
       state.trips.push(nt);
       state.activeTripId = nt.id;
@@ -1721,6 +2122,41 @@
       toggleGroup($('methodChips'), 'data-method', ui.expenseForm.method);
       $('errMethod').textContent = '';
     });
+
+    /* --- 지출 시트: 결제한 사람 · 나눌 사람 --- */
+    $('payerChips').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-payer]');
+      var trip = currentTrip(), f = ui.expenseForm;
+      if (!b || !trip || !f) return;
+      f.payer = b.getAttribute('data-payer');
+      ui.lastPayer = f.payer;
+      renderSplitFields(trip, f);
+      $('errSplit').textContent = '';
+    });
+    $('splitChips').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-splitter]');
+      var trip = currentTrip(), f = ui.expenseForm;
+      if (!b || !trip || !f) return;
+      var parts = trip.participants || [];
+      var id = b.getAttribute('data-splitter');
+      var cur = f.split ? f.split.slice() : parts.map(function (p) { return p.id; });
+      var pos = cur.indexOf(id);
+      if (pos === -1) cur.push(id);
+      else {
+        if (cur.length <= 1) { showToast('나눌 사람은 최소 1명 남아야 해요'); return; }
+        cur.splice(pos, 1);
+      }
+      f.split = cur.length === parts.length ? null : cur;
+      $('errSplit').textContent = '';
+      renderSplitFields(trip, f);
+    });
+    $('btnSplitAll').addEventListener('click', function () {
+      var trip = currentTrip(), f = ui.expenseForm;
+      if (!trip || !f) return;
+      f.split = null;
+      $('errSplit').textContent = '';
+      renderSplitFields(trip, f);
+    });
     $('expMemo').addEventListener('input', function () { if (ui.expenseForm) ui.expenseForm.memo = this.value; });
     $('btnExpenseSave').addEventListener('click', submitExpense);
     $('btnExpenseDelete').addEventListener('click', requestDeleteExpense);
@@ -1775,6 +2211,19 @@
       else if (a === 'delete-trip') requestDeleteTrip(id);
     });
     $('btnNewTrip').addEventListener('click', function () { openTripForm('new', null, {}); });
+    $('btnTfPaAdd').addEventListener('click', addTfParticipant);
+    $('tfPaInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addTfParticipant(); }
+    });
+    $('tfParticipants').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-tfpa-remove]');
+      var tf = ui.tripForm;
+      if (!b || !tf) return;
+      var id = b.getAttribute('data-tfpa-remove');
+      tf.participants = (tf.participants || []).filter(function (p) { return p.id !== id; });
+      $('errTfPa').textContent = '';
+      renderTfParticipants();
+    });
     $('placeChips').addEventListener('click', function (e) {
       var b = e.target.closest('[data-place]');
       if (b) choosePlaceChip(b.getAttribute('data-place'));
@@ -1842,6 +2291,72 @@
     $('btnSettingsExample').addEventListener('click', showExampleTrip);
     $('btnWipeAll').addEventListener('click', wipeAllData);
     $('btnCopyLink').addEventListener('click', copyShareLink);
+    $('btnSettingsShareTrip').addEventListener('click', startShareLink);
+
+    /* --- 공유 링크 시트 --- */
+    $('btnShareCopy').addEventListener('click', function () {
+      if (!ui.shareUrl) return;
+      copyText(ui.shareUrl).then(function (ok) {
+        showToast(ok ? '여행 링크를 복사했어요. 카톡에 붙여넣어 보내세요' : '복사하지 못했어요. 위 주소를 길게 눌러 복사해 주세요', { duration: 3000 });
+      });
+    });
+    $('btnShareNative').addEventListener('click', function () {
+      var trip = currentTrip();
+      if (!trip || !ui.shareUrl || !canNativeShare()) return;
+      try {
+        navigator.share({ title: trip.name, text: trip.name + ' 여행 경비 정산', url: ui.shareUrl }).catch(function () { /* 취소 포함 */ });
+      } catch (e) { showToast('공유 시트를 열지 못했어요'); }
+    });
+    $('btnShareAltBackup').addEventListener('click', exportBackup);
+    $('btnShareAltSummary').addEventListener('click', function () { copySettlementSummary(currentTrip()); });
+
+    /* --- 공유받은 여행 가져오기 시트 --- */
+    $('btnImportAdd').addEventListener('click', importPendingTrip);
+    $('btnImportClose').addEventListener('click', function () { closeTopSheet(false); });
+
+    /* --- 정산 탭 (매번 다시 그리므로 위임) --- */
+    $('settleBody').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-settle-action]');
+      if (!b) return;
+      var trip = currentTrip();
+      if (!trip) return;
+      var action = b.getAttribute('data-settle-action');
+      if (action === 'add-participant') settleAddParticipant(trip);
+      else if (action === 'focus-add') { var inp = $('settlePaInput'); if (inp) inp.focus(); }
+      else if (action === 'remove-participant') requestRemoveParticipant(trip, b.getAttribute('data-id'));
+      else if (action === 'toggle-transfer') toggleTransferDone(trip, b.getAttribute('data-key'));
+      else if (action === 'copy-summary') copySettlementSummary(trip);
+      else if (action === 'share-summary') nativeShareSummary(trip);
+      else if (action === 'share-link') startShareLink();
+    });
+    $('settleBody').addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter') return;
+      var t = e.target;
+      if (!t || !t.id && !(t.hasAttribute && t.hasAttribute('data-pa-input'))) return;
+      var trip = currentTrip();
+      if (!trip) return;
+      if (t.id === 'settlePaInput') { e.preventDefault(); settleAddParticipant(trip); }
+      else if (t.hasAttribute('data-pa-input')) { e.preventDefault(); t.blur(); }
+    });
+    $('settleBody').addEventListener('change', function (e) {
+      var t = e.target;
+      if (!t || !t.hasAttribute || !t.hasAttribute('data-pa-input')) return;
+      var trip = currentTrip();
+      if (!trip) return;
+      var id = t.getAttribute('data-pa-input');
+      var res = TL.renameParticipant(trip, id, t.value);
+      if (!res.ok) {
+        showToast(res.error, { duration: 2600 });
+        var cur = TL.findParticipant(trip, id);
+        t.value = cur ? cur.name : '';
+        return;
+      }
+      persist();
+      renderAll();
+      showToast('이름을 바꿨어요');
+    });
+
+    window.addEventListener('hashchange', importFromHash);
 
     /* 확인 대화상자 */
     $('btnConfirmOk').addEventListener('click', function () {
@@ -1874,6 +2389,7 @@
     bindEvents();
     renderAll();
     if (firstRun) persist();
+    importFromHash();
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       window.addEventListener('load', function () {
         navigator.serviceWorker.register('./sw.js').catch(function () { /* 오프라인 캐시는 없어도 앱은 동작 */ });

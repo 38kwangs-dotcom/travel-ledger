@@ -394,6 +394,529 @@
   }
 
   /* ------------------------------------------------------------------ *
+   *  참여자 · 1/N 정산
+   * ------------------------------------------------------------------ */
+
+  var MAX_PARTICIPANTS = 12;
+  var PARTICIPANT_NAME_MAX = 16;
+
+  function makeParticipant(name, id) {
+    return { id: id || uid('pa'), name: String(name == null ? '' : name).trim().slice(0, PARTICIPANT_NAME_MAX) };
+  }
+
+  /* 참여자 목록 정리: 빈 이름·중복 이름·중복 id 제거, 최대 12명 */
+  function normalizeParticipants(list) {
+    if (!Array.isArray(list)) return [];
+    var out = [], seenId = {}, seenName = {};
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      if (!p) continue;
+      if (typeof p === 'string') p = { name: p };
+      if (typeof p !== 'object') continue;
+      var name = String(p.name == null ? '' : p.name).trim().slice(0, PARTICIPANT_NAME_MAX);
+      if (!name || seenName[name]) continue;
+      var id = (typeof p.id === 'string' && p.id) ? p.id : uid('pa');
+      if (seenId[id]) id = uid('pa');
+      seenName[name] = true; seenId[id] = true;
+      out.push({ id: id, name: name });
+      if (out.length >= MAX_PARTICIPANTS) break;
+    }
+    return out;
+  }
+
+  function findParticipant(trip, id) {
+    var list = (trip && trip.participants) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  /* 이름 하나를 추가. { ok, error, participant } */
+  function addParticipant(trip, name) {
+    if (!trip) return { ok: false, error: '여행이 없어요.' };
+    if (!Array.isArray(trip.participants)) trip.participants = [];
+    var n = String(name == null ? '' : name).trim().replace(/\s+/g, ' ');
+    if (!n) return { ok: false, error: '이름을 입력해 주세요.' };
+    if (n.length > PARTICIPANT_NAME_MAX) return { ok: false, error: '이름은 ' + PARTICIPANT_NAME_MAX + '자까지 쓸 수 있어요.' };
+    if (trip.participants.length >= MAX_PARTICIPANTS) return { ok: false, error: '함께한 사람은 ' + MAX_PARTICIPANTS + '명까지 넣을 수 있어요.' };
+    if (trip.participants.some(function (p) { return p.name === n; })) return { ok: false, error: '이미 있는 이름이에요.' };
+    var p = makeParticipant(n);
+    trip.participants.push(p);
+    trip.settledTransfers = [];
+    return { ok: true, participant: p };
+  }
+
+  function renameParticipant(trip, id, name) {
+    var p = findParticipant(trip, id);
+    if (!p) return { ok: false, error: '찾을 수 없는 참여자예요.' };
+    var n = String(name == null ? '' : name).trim().replace(/\s+/g, ' ');
+    if (!n) return { ok: false, error: '이름을 입력해 주세요.' };
+    if (n.length > PARTICIPANT_NAME_MAX) return { ok: false, error: '이름은 ' + PARTICIPANT_NAME_MAX + '자까지 쓸 수 있어요.' };
+    if (n === p.name) return { ok: true, participant: p };
+    if (trip.participants.some(function (x) { return x.id !== id && x.name === n; })) return { ok: false, error: '이미 있는 이름이에요.' };
+    p.name = n;
+    return { ok: true, participant: p };
+  }
+
+  /* 참여자를 빼면 그 사람이 결제한 지출은 기본 결제자(첫 번째 참여자)로, 나눌 사람에서도 빠진다 */
+  function removeParticipant(trip, id) {
+    if (!trip || !Array.isArray(trip.participants)) return false;
+    var idx = -1;
+    for (var i = 0; i < trip.participants.length; i++) if (trip.participants[i].id === id) { idx = i; break; }
+    if (idx < 0) return false;
+    trip.participants.splice(idx, 1);
+    sanitizeExpenseShares(trip);
+    trip.settledTransfers = [];
+    return true;
+  }
+
+  /* 지출의 payer/split 이 지금 참여자 목록에 맞는지 정리 */
+  function sanitizeExpenseShares(trip) {
+    if (!trip) return;
+    var parts = Array.isArray(trip.participants) ? trip.participants : [];
+    var ids = {};
+    parts.forEach(function (p) { ids[p.id] = true; });
+    (trip.expenses || []).forEach(function (e) {
+      if (!e) return;
+      if (e.payer && !ids[e.payer]) e.payer = null;
+      if (Array.isArray(e.split)) {
+        var seen = {}, next = [];
+        e.split.forEach(function (id) { if (ids[id] && !seen[id]) { seen[id] = true; next.push(id); } });
+        if (!next.length || next.length === parts.length) e.split = null;
+        else e.split = next;
+      } else e.split = null;
+    });
+  }
+
+  /* 여행 폼에서 참여자 목록을 저장할 때(수정 포함) — 바뀐 참여자 기준으로 지출 참조를 정리 */
+  function setParticipants(trip, list) {
+    if (!trip) return [];
+    var before = JSON.stringify(normalizeParticipants(trip.participants));
+    trip.participants = normalizeParticipants(list);
+    sanitizeExpenseShares(trip);
+    if (before !== JSON.stringify(trip.participants)) trip.settledTransfers = [];
+    return trip.participants;
+  }
+
+  /*
+   * 1/N 정산 계산 (모두 원화 기준).
+   * - 지출마다: 결제자(없으면 첫 번째 참여자)가 원화 금액을 냈고,
+   *   나눌 사람(없으면 전체)에게 균등 배분. 나눠떨어지지 않는 나머지 1원은
+   *   결제자(나눌 사람에 있으면) → 없으면 첫 번째 참여자 순으로 1원씩 더한다.
+   *   그래서 각 지출의 부담 합계 === 지출 금액, 전체 부담 합계 === 전체 지출 총액 (오차 0원).
+   * - 송금: 그리디(가장 많이 받을 사람 ← 가장 많이 보낼 사람)로 최소에 가까운 송금 횟수.
+   */
+  function computeSettlement(trip) {
+    var parts = normalizeParticipants(trip && trip.participants);
+    var n = parts.length;
+    var exps = (trip && trip.expenses) || [];
+    var res = {
+      hasSplit: n >= 2,
+      count: exps.length,
+      participantCount: n,
+      totalKRW: 0,
+      perPerson: 0,
+      people: [],
+      transfers: [],
+      settled: true
+    };
+    if (!n) return res;
+
+    var idx = {}, paid = [], share = [];
+    parts.forEach(function (p, i) { idx[p.id] = i; paid.push(0); share.push(0); });
+
+    exps.forEach(function (e) {
+      var krw = expenseKRW(e, trip);
+      if (!krw) return;
+      var pi = (e.payer && idx[e.payer] != null) ? idx[e.payer] : 0;
+      var members = [];
+      if (Array.isArray(e.split) && e.split.length) {
+        e.split.forEach(function (id) { if (idx[id] != null && members.indexOf(idx[id]) === -1) members.push(idx[id]); });
+      }
+      if (!members.length) for (var i = 0; i < n; i++) members.push(i);
+      var m = members.length;
+      var base = Math.floor(krw / m);
+      var rem = krw - base * m;
+      /* 나머지는 결제자부터 (결제자가 나눌 사람에 없으면 첫 번째 참여자 순) */
+      var order = members.slice();
+      var pos = order.indexOf(pi);
+      if (pos > 0) { order.splice(pos, 1); order.unshift(pi); }
+      paid[pi] += krw;
+      for (var j = 0; j < m; j++) share[order[j]] += base + (j < rem ? 1 : 0);
+      res.totalKRW += krw;
+    });
+
+    res.perPerson = n ? Math.round(res.totalKRW / n) : 0;
+    res.people = parts.map(function (p, i) {
+      var bal = paid[i] - share[i];
+      return { id: p.id, name: p.name, paid: paid[i], share: share[i], balance: bal, receive: bal > 0 ? bal : 0, pay: bal < 0 ? -bal : 0 };
+    });
+
+    /* 최소 송금 횟수: 많이 받을 사람·많이 보낼 사람끼리 큰 금액부터 채운다 */
+    var creditors = [], debtors = [];
+    res.people.forEach(function (p, i) {
+      if (p.balance > 0) creditors.push({ i: i, amt: p.balance });
+      else if (p.balance < 0) debtors.push({ i: i, amt: -p.balance });
+    });
+    creditors.sort(function (a, b) { return b.amt - a.amt; });
+    debtors.sort(function (a, b) { return b.amt - a.amt; });
+    var ci = 0, di = 0;
+    while (ci < creditors.length && di < debtors.length) {
+      var c = creditors[ci], d = debtors[di];
+      var amt = Math.min(c.amt, d.amt);
+      if (amt > 0) {
+        var from = res.people[d.i], to = res.people[c.i];
+        res.transfers.push({
+          from: from.id, fromName: from.name, to: to.id, toName: to.name, amount: amt,
+          key: from.id + '>' + to.id + ':' + amt
+        });
+      }
+      c.amt -= amt; d.amt -= amt;
+      if (c.amt <= 0) ci++;
+      if (d.amt <= 0) di++;
+    }
+    res.settled = res.transfers.length === 0;
+    return res;
+  }
+
+  /* 정산을 다 마쳤는지: 모든 송금에 완료 체크가 되어 있으면 true (송금할 게 없어도 true) */
+  function isSettlementDone(trip, settlement) {
+    var s = settlement || computeSettlement(trip);
+    if (!s.transfers.length) return true;
+    var done = (trip && Array.isArray(trip.settledTransfers)) ? trip.settledTransfers : [];
+    return s.transfers.every(function (t) { return done.indexOf(t.key) !== -1; });
+  }
+
+  function dotDateStr(d) {
+    var p = String(d || '').split('-');
+    if (p.length !== 3) return String(d || '');
+    return p[0] + '.' + (+p[1]) + '.' + (+p[2]);
+  }
+
+  /* 카톡 공유용 정산 요약 텍스트 */
+  function buildSettlementText(trip) {
+    if (!trip) return '';
+    var s = computeSettlement(trip);
+    var lines = [];
+    lines.push('🧾 ' + trip.name + ' 정산');
+    var period = dotDateStr(trip.startDate) + ' ~ ' + dotDateStr(trip.endDate);
+    var stay = stayLabel(trip);
+    lines.push(period + (stay ? ' · ' + stay : ''));
+    lines.push('총 ' + formatKRW(s.totalKRW) + ' · ' + s.count + '건' + (s.participantCount ? ' · ' + s.participantCount + '명' : ''));
+    if (s.participantCount >= 2) {
+      lines.push('1인당 평균 ' + formatKRW(s.perPerson));
+      lines.push('');
+      lines.push('[사람별]');
+      s.people.forEach(function (p) {
+        var diff = p.balance > 0 ? ('+' + formatKRW(p.balance) + ' 받을 돈')
+          : (p.balance < 0 ? ('-' + formatKRW(-p.balance) + ' 보낼 돈') : '0원 (냄 = 부담)');
+        lines.push(p.name + ' · 낸 돈 ' + formatKRW(p.paid) + ' · 부담 ' + formatKRW(p.share) + ' · ' + diff);
+      });
+      lines.push('');
+      if (s.transfers.length) {
+        lines.push('[보낼 돈]');
+        s.transfers.forEach(function (t) {
+          lines.push(t.fromName + ' → ' + t.toName + ' ' + formatKRW(t.amount));
+        });
+      } else {
+        lines.push('정산할 돈 없음 (모두 똑같이 냈어요)');
+      }
+      lines.push('');
+      lines.push('※ 현지 결제는 설정 환율로 원화 환산 · 1/N 정산');
+    }
+    return lines.join('\n');
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  공유 링크 페이로드 (영수증 사진 제외 · 서버 없이 URL 해시에 담기)
+   * ------------------------------------------------------------------ */
+
+  var SHARE_MAX_URL = 6000;
+  var SHARE_MAX_EXPENSES = 3000;
+  var SHARE_PREFIX = '#share=';
+  var B64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  var B64URL_REV = (function () { var m = {}; for (var i = 0; i < B64URL.length; i++) m[B64URL.charAt(i)] = i; return m; })();
+
+  function utf8ToBytes(str) {
+    var out = [];
+    for (var i = 0; i < str.length; i++) {
+      var c = str.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < str.length) {
+        var c2 = str.charCodeAt(++i);
+        var cp = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00);
+        out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 63), 0x80 | ((cp >> 6) & 63), 0x80 | (cp & 63));
+      } else out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+    return new Uint8Array(out);
+  }
+
+  function bytesToUtf8(bytes) {
+    var s = '', i = 0, len = bytes.length;
+    while (i < len) {
+      var b = bytes[i++];
+      var cp;
+      if (b < 0x80) cp = b;
+      else if (b < 0xE0) { cp = ((b & 31) << 6) | (bytes[i++] & 63); }
+      else if (b < 0xF0) { cp = ((b & 15) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); }
+      else { cp = ((b & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); }
+      if (cp > 0xFFFF) {
+        cp -= 0x10000;
+        s += String.fromCharCode(0xD800 + (cp >> 10), 0xDC00 + (cp & 1023));
+      } else s += String.fromCharCode(cp);
+    }
+    return s;
+  }
+
+  function bytesToB64Url(bytes) {
+    var out = '';
+    for (var i = 0; i < bytes.length; i += 3) {
+      var a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+      out += B64URL.charAt(a >> 2) + B64URL.charAt(((a & 3) << 4) | (b >> 4));
+      if (i + 1 < bytes.length) out += B64URL.charAt(((b & 15) << 2) | (c >> 6));
+      if (i + 2 < bytes.length) out += B64URL.charAt(c & 63);
+    }
+    return out;
+  }
+
+  function b64UrlToBytes(str) {
+    if (typeof str !== 'string' || str.length % 4 === 1) return null;
+    var out = [], i = 0;
+    while (i < str.length) {
+      var c0 = B64URL_REV[str.charAt(i++)], c1 = B64URL_REV[str.charAt(i++)];
+      if (c0 === undefined || c1 === undefined) return null;
+      out.push((c0 << 2) | (c1 >> 4));
+      if (i < str.length) {
+        var c2 = B64URL_REV[str.charAt(i++)];
+        if (c2 === undefined) return null;
+        out.push(((c1 & 15) << 4) | (c2 >> 2));
+        if (i < str.length) {
+          var c3 = B64URL_REV[str.charAt(i++)];
+          if (c3 === undefined) return null;
+          out.push(((c2 & 3) << 6) | c3);
+        }
+      }
+    }
+    return new Uint8Array(out);
+  }
+
+  /* 여행 → 공유 페이로드. 영수증 사진(receipt)은 절대 넣지 않는다.
+   * x 행: [날짜, 구역, 카테고리, 결제수단, 금액, 통화, 메모, 결제자 인덱스, 나눌 사람 인덱스 배열|null] */
+  function buildSharePayload(trip) {
+    if (!trip) return null;
+    var participants = normalizeParticipants(trip.participants);
+    var pidToIdx = {};
+    participants.forEach(function (p, i) { pidToIdx[p.id] = i; });
+    var rates = {};
+    Object.keys(trip.rates || {}).forEach(function (k) {
+      var r = normalizeRate(trip.rates[k]);
+      if (r) rates[String(k).toUpperCase()] = { unit: r.unit, krw: r.krw };
+    });
+    var x = [];
+    (trip.expenses || []).forEach(function (e) {
+      if (!e) return;
+      var region = e.region === 'kr' ? 'kr' : 'local';
+      var pi = 0;
+      if (participants.length && e.payer && pidToIdx[e.payer] != null) pi = pidToIdx[e.payer];
+      var sp = null;
+      if (participants.length && Array.isArray(e.split) && e.split.length) {
+        var idxs = [];
+        e.split.forEach(function (id) { var k = pidToIdx[id]; if (k != null && idxs.indexOf(k) === -1) idxs.push(k); });
+        idxs.sort(function (a, b) { return a - b; });
+        if (idxs.length && idxs.length < participants.length) sp = idxs;
+      }
+      x.push([
+        e.date, region, e.category, e.method, Number(e.amount) || 0,
+        region === 'kr' ? 'KRW' : String(e.currency || trip.currency || 'KRW').toUpperCase(),
+        String(e.memo == null ? '' : e.memo).slice(0, 80),
+        participants.length ? pi : null, sp
+      ]);
+      if (x.length > SHARE_MAX_EXPENSES) return;
+    });
+    return {
+      v: 1,
+      n: String(trip.name || '').slice(0, 40),
+      s: trip.startDate, e: trip.endDate,
+      c: String(trip.currency || 'KRW').toUpperCase(),
+      r: rates,
+      p: participants.map(function (p) { return p.name; }),
+      x: x
+    };
+  }
+
+  /* 공유 페이로드 검증·정리. 모양이 틀리면 null. 참여자 이름 중복은 인덱스를 다시 매핑한다. */
+  function normalizeSharePayload(obj) {
+    if (!obj || typeof obj !== 'object' || obj.v !== 1) return null;
+    var name = String(obj.n == null ? '' : obj.n).trim().slice(0, 40);
+    if (!name) return null;
+    if (!isValidDateStr(obj.s) || !isValidDateStr(obj.e)) return null;
+    var code = String(obj.c || '').toUpperCase();
+    if (!/^[A-Z]{2,5}$/.test(code)) return null;
+    var rates = {};
+    if (obj.r && typeof obj.r === 'object') {
+      Object.keys(obj.r).forEach(function (k) {
+        var key = String(k).toUpperCase();
+        if (!/^[A-Z]{2,5}$/.test(key)) return;
+        var r = normalizeRate(obj.r[k]);
+        if (r) rates[key] = r;
+      });
+    }
+    /* 참여자: 빈 이름·중복 이름 제거하면서 옛 인덱스 → 새 인덱스 지도 */
+    var pnames = [], oldToNew = [], seen = {};
+    var rawP = Array.isArray(obj.p) ? obj.p : [];
+    for (var i = 0; i < rawP.length && pnames.length < MAX_PARTICIPANTS; i++) {
+      var nm = String(rawP[i] == null ? '' : rawP[i]).trim().slice(0, PARTICIPANT_NAME_MAX);
+      if (!nm || seen[nm]) { oldToNew.push(-1); continue; }
+      seen[nm] = true; oldToNew.push(pnames.length); pnames.push(nm);
+    }
+    if (!Array.isArray(obj.x) || obj.x.length > SHARE_MAX_EXPENSES) return null;
+    function mapIdx(raw) {
+      var k = Number(raw);
+      if (!isFinite(k) || Math.floor(k) !== k || k < 0 || k >= oldToNew.length) return -1;
+      return oldToNew[k];
+    }
+    var x = [];
+    for (var j = 0; j < obj.x.length; j++) {
+      var row = obj.x[j];
+      if (!Array.isArray(row) || row.length < 7) return null;
+      var date = row[0];
+      if (!isValidDateStr(date)) return null;
+      var region = row[1] === 'kr' ? 'kr' : (row[1] === 'local' ? 'local' : null);
+      if (!region) return null;
+      if (!CATEGORY_MAP[row[2]] || !METHOD_MAP[row[3]]) return null;
+      var amt = Number(row[4]);
+      if (!isFinite(amt) || amt < 0) return null;
+      var cur = String(row[5] || (region === 'kr' ? 'KRW' : code)).toUpperCase();
+      if (!/^[A-Z]{2,5}$/.test(cur)) return null;
+      var memo = String(row[6] == null ? '' : row[6]).slice(0, 80);
+      var payer = null;
+      if (pnames.length) {
+        var pi = mapIdx(row[7] == null ? 0 : row[7]);
+        payer = pi >= 0 ? pi : 0;
+      }
+      var split = null;
+      if (pnames.length && Array.isArray(row[8]) && row[8].length) {
+        var mi = [], ms = {};
+        row[8].forEach(function (raw) {
+          var k = mapIdx(raw);
+          if (k >= 0 && !ms[k]) { ms[k] = true; mi.push(k); }
+        });
+        mi.sort(function (a, b) { return a - b; });
+        if (mi.length && mi.length < pnames.length) split = mi;
+      }
+      x.push([date, region, row[2], row[3], roundTo(amt, region === 'kr' ? 0 : currencyInfo(cur).decimals), cur, memo, payer, split]);
+    }
+    return { v: 1, n: name, s: obj.s, e: obj.e, c: code, r: rates, p: pnames, x: x };
+  }
+
+  /* 공유 페이로드 → 새 여행 (새 여행 id · 새 지출 id · 새 참여자 id). 영수증 사진은 없다. */
+  function payloadToTrip(payload) {
+    var pl = normalizeSharePayload(payload);
+    if (!pl) return null;
+    var participants = pl.p.map(function (name) { return makeParticipant(name); });
+    var expenses = pl.x.map(function (row) {
+      var payer = null, split = null;
+      if (participants.length) {
+        var pi = row[7];
+        payer = (pi != null && participants[pi]) ? participants[pi].id : participants[0].id;
+        if (Array.isArray(row[8]) && row[8].length) {
+          split = row[8].map(function (k) { return participants[k] ? participants[k].id : null; }).filter(Boolean);
+          if (!split.length || split.length === participants.length) split = null;
+        }
+      }
+      return makeExpense({
+        date: row[0], region: row[1], category: row[2], method: row[3], amount: row[4],
+        currency: row[5], memo: row[6], payer: payer, split: split
+      });
+    });
+    return makeTrip({
+      name: pl.n, startDate: pl.s, endDate: pl.e, currency: pl.c,
+      rates: pl.r, participants: participants, expenses: expenses, isExample: false
+    });
+  }
+
+  function hasCompressionStreams() {
+    return typeof CompressionStream === 'function' && typeof DecompressionStream === 'function' && typeof Response === 'function';
+  }
+
+  function streamBytes(bytes, stream) {
+    return new Promise(function (resolve, reject) {
+      try {
+        var body = new Response(bytes).body;
+        if (!body) { reject(new Error('no body')); return; }
+        new Response(body.pipeThrough(stream)).arrayBuffer().then(function (buf) {
+          resolve(new Uint8Array(buf));
+        }, reject);
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function deflateRawBytes(bytes) { return streamBytes(bytes, new CompressionStream('deflate-raw')); }
+  function inflateRawBytes(bytes) { return streamBytes(bytes, new DecompressionStream('deflate-raw')); }
+
+  function shareUrl(baseUrl, code) {
+    var base = String(baseUrl || '').split('#')[0];
+    return base + SHARE_PREFIX + code;
+  }
+
+  /* 압축 없이(원본 JSON + base64url) 바로 만드는 공유 코드 — 압축을 지원하지 않는 환경의 폴백 */
+  function encodeSharePlain(trip) {
+    var payload = buildSharePayload(trip);
+    if (!payload) return null;
+    return 'r.' + bytesToB64Url(utf8ToBytes(JSON.stringify(payload)));
+  }
+
+  function decodeSharePlain(code) {
+    if (typeof code !== 'string' || code.charAt(0) !== 'r' || code.charAt(1) !== '.') return null;
+    var bytes = b64UrlToBytes(code.slice(2));
+    if (!bytes || !bytes.length) return null;
+    try { return normalizeSharePayload(JSON.parse(bytesToUtf8(bytes))); } catch (e) { return null; }
+  }
+
+  /* 여행 → 짧은 공유 코드. deflate-raw 압축(가능하면) + base64url. 앞에 'z.'(압축) 또는 'r.'(원본) */
+  function encodeShareCode(trip) {
+    return new Promise(function (resolve, reject) {
+      var payload = buildSharePayload(trip);
+      if (!payload) { reject(new Error('no trip')); return; }
+      var raw = utf8ToBytes(JSON.stringify(payload));
+      var plain = 'r.' + bytesToB64Url(raw);
+      if (!hasCompressionStreams()) { resolve(plain); return; }
+      deflateRawBytes(raw).then(function (gz) {
+        if (gz && gz.length && gz.length < raw.length) resolve('z.' + bytesToB64Url(gz));
+        else resolve(plain);
+      }).catch(function () { resolve(plain); });
+    });
+  }
+
+  /* 공유 코드 → 페이로드 (실패하면 null) */
+  function decodeShareCode(code) {
+    return new Promise(function (resolve) {
+      if (typeof code !== 'string' || code.length < 4 || code.length > 60000) { resolve(null); return; }
+      var kind = code.charAt(0), sep = code.charAt(1);
+      if (sep !== '.' || (kind !== 'z' && kind !== 'r')) { resolve(null); return; }
+      var bytes = b64UrlToBytes(code.slice(2));
+      if (!bytes || !bytes.length) { resolve(null); return; }
+      function parse(raw) {
+        try {
+          var json = bytesToUtf8(raw);
+          if (json.length > 2000000) { resolve(null); return; }
+          resolve(normalizeSharePayload(JSON.parse(json)));
+        } catch (e) { resolve(null); }
+      }
+      if (kind === 'r') { parse(bytes); return; }
+      if (!hasCompressionStreams()) { resolve(null); return; }
+      inflateRawBytes(bytes).then(function (raw) { parse(raw); }).catch(function () { resolve(null); });
+    });
+  }
+
+  function shareCodeFromHash(hash) {
+    var h = String(hash || '');
+    if (h.indexOf(SHARE_PREFIX) !== 0) return null;
+    var code = h.slice(SHARE_PREFIX.length);
+    return code || null;
+  }
+
+  /* ------------------------------------------------------------------ *
    *  필터 · 정렬 · 그룹
    * ------------------------------------------------------------------ */
 
@@ -493,7 +1016,9 @@
       currency: code,
       rates: rates,
       isExample: !!input.isExample,
+      participants: normalizeParticipants(input.participants),
       expenses: Array.isArray(input.expenses) ? input.expenses : [],
+      settledTransfers: [],
       createdAt: input.createdAt || now,
       updatedAt: now
     };
@@ -508,6 +1033,12 @@
     if (input.receipt && typeof input.receipt.img === 'string' && input.receipt.img.indexOf('data:image/') === 0) {
       receipt = { img: input.receipt.img, addedAt: input.receipt.addedAt || Date.now() };
     }
+    var split = null;
+    if (Array.isArray(input.split)) {
+      var seenSp = {}, uniqSp = [];
+      input.split.forEach(function (id) { if (typeof id === 'string' && id && !seenSp[id]) { seenSp[id] = true; uniqSp.push(id); } });
+      split = uniqSp.length ? uniqSp : null;
+    }
     return {
       id: input.id || uid('exp'),
       date: input.date,
@@ -517,6 +1048,8 @@
       amount: roundTo(Number(input.amount) || 0, dec),
       currency: code,
       memo: String(input.memo == null ? '' : input.memo).slice(0, 120),
+      payer: (typeof input.payer === 'string' && input.payer) ? input.payer : null,
+      split: split,
       receipt: receipt,
       createdAt: input.createdAt || Date.now()
     };
@@ -534,6 +1067,12 @@
     if (e.receipt && typeof e.receipt.img === 'string' && e.receipt.img.indexOf('data:image/') === 0 && e.receipt.img.length <= 600000) {
       receipt = { img: e.receipt.img, addedAt: Number(e.receipt.addedAt) || 0 };
     }
+    var split = null;
+    if (Array.isArray(e.split)) {
+      var seenSp = {}, uniqSp = [];
+      e.split.forEach(function (id) { if (typeof id === 'string' && id && !seenSp[id]) { seenSp[id] = true; uniqSp.push(id); } });
+      split = uniqSp.length ? uniqSp : null;
+    }
     return {
       id: e.id,
       date: isValidDateStr(e.date) ? e.date : null,
@@ -543,6 +1082,8 @@
       amount: amt,
       currency: code,
       memo: String(e.memo == null ? '' : e.memo).slice(0, 120),
+      payer: (typeof e.payer === 'string' && e.payer) ? e.payer : null,
+      split: split,
       receipt: receipt,
       createdAt: Number(e.createdAt) || 0
     };
@@ -559,7 +1100,23 @@
         if (r) rates[String(k).toUpperCase()] = r;
       });
     }
+    var participants = normalizeParticipants(t.participants);
+    var pids = {};
+    participants.forEach(function (p) { pids[p.id] = true; });
     var expenses = Array.isArray(t.expenses) ? t.expenses.map(normalizeExpense).filter(function (e) { return e && e.date; }) : [];
+    expenses.forEach(function (e) {
+      if (e.payer && !pids[e.payer]) e.payer = null;
+      if (e.split) {
+        e.split = e.split.filter(function (id) { return pids[id]; });
+        if (!e.split.length || e.split.length === participants.length) e.split = null;
+      }
+    });
+    if (!participants.length) expenses.forEach(function (e) { e.payer = null; e.split = null; });
+    var settled = [];
+    if (Array.isArray(t.settledTransfers)) {
+      var seenKey = {};
+      t.settledTransfers.forEach(function (k) { if (typeof k === 'string' && k && !seenKey[k] && settled.length < 100) { seenKey[k] = true; settled.push(k); } });
+    }
     return {
       id: t.id,
       name: String(t.name || '이름 없는 여행').slice(0, 60),
@@ -568,7 +1125,9 @@
       currency: code,
       rates: rates,
       isExample: !!t.isExample,
+      participants: participants,
       expenses: expenses,
+      settledTransfers: settled,
       createdAt: Number(t.createdAt) || 0,
       updatedAt: Number(t.updatedAt) || 0
     };
@@ -602,29 +1161,31 @@
 
   function createExampleTrip() {
     var base = 1798200000000; /* 2026-12-26 무렵 고정 타임스탬프 */
-    function ex(i, date, region, category, method, amount, currency, memo) {
-      var e = makeExpense({ id: 'ex' + pad2(i), date: date, region: region, category: category, method: method, amount: amount, currency: currency, memo: memo, createdAt: base + i * 60000 });
+    /* 예시 참여자 2명 — 누가 결제했는지 나눠 두어 정산 화면에서 송금 안내가 실제처럼 보이게 */
+    var MOM = 'pa_mom', DAD = 'pa_dad';
+    function ex(i, date, region, category, method, amount, currency, memo, payer, split) {
+      var e = makeExpense({ id: 'ex' + pad2(i), date: date, region: region, category: category, method: method, amount: amount, currency: currency, memo: memo, payer: payer, split: split || null, createdAt: base + i * 60000 });
       return e;
     }
     var expenses = [
-      ex(1, '2026-12-26', 'kr', 'flight', 'card', 1286400, 'KRW', '왕복 항공권 4인 · 사전 결제'),
-      ex(2, '2026-12-26', 'kr', 'stay', 'card', 1845000, 'KRW', '리조트 6박 · 조식 포함 · 사전 결제'),
-      ex(3, '2026-12-26', 'kr', 'transport', 'card', 44000, 'KRW', '공항 리무진 4인'),
-      ex(4, '2026-12-26', 'local', 'transport', 'qr', 285000, 'VND', '공항 → 리조트 그랩'),
-      ex(5, '2026-12-26', 'local', 'food', 'card', 1250000, 'VND', '첫날 저녁 씨푸드'),
-      ex(6, '2026-12-27', 'local', 'food', 'cash', 240000, 'VND', '로컬 쌀국수 아침'),
-      ex(7, '2026-12-27', 'local', 'food', 'qr', 185000, 'VND', '카페 스무디'),
-      ex(8, '2026-12-27', 'local', 'tour', 'cash', 1600000, 'VND', '호핑투어 4인 · 현장 결제'),
-      ex(9, '2026-12-28', 'kr', 'tour', 'card', 248000, 'KRW', '사파리 & 빈원더스 입장권 4인'),
-      ex(10, '2026-12-28', 'local', 'transport', 'qr', 320000, 'VND', '빈원더스 왕복 그랩'),
-      ex(11, '2026-12-28', 'local', 'food', 'card', 2150000, 'VND', '뷔페 저녁'),
-      ex(12, '2026-12-28', 'local', 'shopping', 'cash', 520000, 'VND', '야시장 기념품'),
-      ex(13, '2026-12-29', 'local', 'etc', 'cash', 700000, 'VND', '마사지 2인'),
-      ex(14, '2026-12-29', 'local', 'food', 'qr', 96000, 'VND', '편의점 간식'),
-      ex(15, '2026-12-30', 'local', 'food', 'cash', 700000, 'VND', '해산물 시장 저녁'),
-      ex(16, '2026-12-30', 'local', 'shopping', 'card', 640000, 'VND', '커피 · 캐슈넛 선물'),
-      ex(17, '2026-12-30', 'local', 'food', 'qr', 150000, 'VND', '해변 카페 음료'),
-      ex(18, '2027-01-01', 'local', 'transport', 'qr', 265000, 'VND', '리조트 → 공항 그랩')
+      ex(1, '2026-12-26', 'kr', 'flight', 'card', 1286400, 'KRW', '왕복 항공권 4인 · 사전 결제', MOM),
+      ex(2, '2026-12-26', 'kr', 'stay', 'card', 1845000, 'KRW', '리조트 6박 · 조식 포함 · 사전 결제', DAD),
+      ex(3, '2026-12-26', 'kr', 'transport', 'card', 44000, 'KRW', '공항 리무진 4인', DAD),
+      ex(4, '2026-12-26', 'local', 'transport', 'qr', 285000, 'VND', '공항 → 리조트 그랩', DAD),
+      ex(5, '2026-12-26', 'local', 'food', 'card', 1250000, 'VND', '첫날 저녁 씨푸드', MOM),
+      ex(6, '2026-12-27', 'local', 'food', 'cash', 240000, 'VND', '로컬 쌀국수 아침', DAD),
+      ex(7, '2026-12-27', 'local', 'food', 'qr', 185000, 'VND', '카페 스무디', MOM),
+      ex(8, '2026-12-27', 'local', 'tour', 'cash', 1600000, 'VND', '호핑투어 4인 · 현장 결제', MOM),
+      ex(9, '2026-12-28', 'kr', 'tour', 'card', 248000, 'KRW', '사파리 & 빈원더스 입장권 4인', DAD),
+      ex(10, '2026-12-28', 'local', 'transport', 'qr', 320000, 'VND', '빈원더스 왕복 그랩', DAD),
+      ex(11, '2026-12-28', 'local', 'food', 'card', 2150000, 'VND', '뷔페 저녁', MOM),
+      ex(12, '2026-12-28', 'local', 'shopping', 'cash', 520000, 'VND', '야시장 기념품', DAD),
+      ex(13, '2026-12-29', 'local', 'etc', 'cash', 700000, 'VND', '마사지 2인', MOM),
+      ex(14, '2026-12-29', 'local', 'food', 'qr', 96000, 'VND', '편의점 간식', DAD),
+      ex(15, '2026-12-30', 'local', 'food', 'cash', 700000, 'VND', '해산물 시장 저녁', DAD),
+      ex(16, '2026-12-30', 'local', 'shopping', 'card', 640000, 'VND', '커피 · 캐슈넛 선물', MOM, [MOM]),
+      ex(17, '2026-12-30', 'local', 'food', 'qr', 150000, 'VND', '해변 카페 음료', MOM),
+      ex(18, '2027-01-01', 'local', 'transport', 'qr', 265000, 'VND', '리조트 → 공항 그랩', DAD)
     ];
     return makeTrip({
       id: 'trip_example',
@@ -635,6 +1196,7 @@
       rateUnit: 100,
       rateKrw: 5.1,
       isExample: true,
+      participants: [{ id: MOM, name: '엄마' }, { id: DAD, name: '아빠' }],
       expenses: expenses,
       createdAt: base
     });
@@ -972,6 +1534,16 @@
     normalizeState: normalizeState, defaultPrefs: defaultPrefs, emptyState: emptyState,
     createExampleTrip: createExampleTrip, createExampleState: createExampleState,
     buildCSV: buildCSV,
+    MAX_PARTICIPANTS: MAX_PARTICIPANTS, PARTICIPANT_NAME_MAX: PARTICIPANT_NAME_MAX,
+    makeParticipant: makeParticipant, normalizeParticipants: normalizeParticipants, findParticipant: findParticipant,
+    addParticipant: addParticipant, renameParticipant: renameParticipant, removeParticipant: removeParticipant,
+    sanitizeExpenseShares: sanitizeExpenseShares, setParticipants: setParticipants,
+    computeSettlement: computeSettlement, isSettlementDone: isSettlementDone, buildSettlementText: buildSettlementText,
+    SHARE_MAX_URL: SHARE_MAX_URL, SHARE_PREFIX: SHARE_PREFIX,
+    buildSharePayload: buildSharePayload, normalizeSharePayload: normalizeSharePayload, payloadToTrip: payloadToTrip,
+    decodeShareCode: decodeShareCode, encodeShareCode: encodeShareCode, encodeSharePlain: encodeSharePlain, decodeSharePlain: decodeSharePlain,
+    shareUrl: shareUrl, shareCodeFromHash: shareCodeFromHash, hasCompressionStreams: hasCompressionStreams,
+    utf8ToBytes: utf8ToBytes, bytesToUtf8: bytesToUtf8, bytesToB64Url: bytesToB64Url, b64UrlToBytes: b64UrlToBytes,
     cleanOcrText: cleanOcrText, extractReceiptCandidates: extractReceiptCandidates,
     extractDateCandidates: extractDateCandidates, parseReceiptNumber: parseReceiptNumber, ocrLangFor: ocrLangFor
   };
