@@ -54,6 +54,7 @@
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M8 17V9"/><path d="M13 17V5"/><path d="M18 17v-6"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-9 9 9 9 0 0 1-7.5-4"/><path d="M3 12a9 9 0 0 1 9-9 9 9 0 0 1 7.5 4"/><path d="M21 3v5h-5"/><path d="M3 21v-5h5"/></symbol>
 </svg>
 
 <div class="app" id="app">
@@ -190,6 +191,11 @@
     </header>
     <div class="sheet-body">
       <form id="tripForm" novalidate autocomplete="off">
+        <div class="place-block" id="placeBlock">
+          <p class="place-head">인기 여행지 <small>누르면 이름 · 통화 · 실시간 환율까지 한 번에</small></p>
+          <div class="place-chips" id="placeChips" role="group" aria-label="인기 여행지"></div>
+        </div>
+
         <div class="banner soft hidden" id="tripFormBanner"></div>
 
         <div class="field">
@@ -222,7 +228,10 @@
         </div>
 
         <div class="field" id="tfRateWrap">
-          <span class="field-label">환율 <span class="field-label-sub">현지 돈 → 원화</span></span>
+          <div class="field-label-row">
+            <span class="field-label">환율 <span class="field-label-sub">현지 돈 → 원화</span></span>
+            <span class="rate-live hidden" id="tfRateLive"></span>
+          </div>
           <div class="rate-row">
             <div class="select-wrap rate-unit-wrap">
               <select class="input select" id="tfUnit" aria-label="환율 단위">
@@ -237,6 +246,7 @@
               <span class="rate-won">원</span>
             </div>
           </div>
+          <button class="btn soft rate-live-btn" id="btnLiveRate" type="button"><svg class="icon"><use href="#i-refresh"/></svg><span id="btnLiveRateText">실시간 환율 불러오기</span></button>
           <p class="field-hint" id="tfRateHelp"></p>
           <p class="field-hint accent" id="tfRatePresetHint"></p>
           <p class="field-error" id="errRate"></p>
@@ -415,7 +425,7 @@
         <input class="visually-hidden" id="restoreInput" type="file" accept="application/json,.json" aria-label="백업 파일 선택">
         <button class="settings-row" id="btnSettingsExample" type="button">
           <span class="settings-ico"><svg class="icon"><use href="#i-receipt"/></svg></span>
-          <span class="settings-txt"><b>예시 여행 다시 불러오기</b><small>푸꾸옥 5박 7일 예시 데이터</small></span>
+          <span class="settings-txt"><b>예시 여행 다시 불러오기</b><small>푸꾸옥 6박 7일 예시 데이터</small></span>
         </button>
       </div>
 
@@ -438,7 +448,7 @@
       <div class="settings-group about">
         <p><svg class="icon inline"><use href="#i-shield"/></svg><span>기록은 서버로 보내지 않고 <b>이 브라우저에만</b> 저장돼요. 브라우저 저장 데이터를 지우거나 다른 기기로 옮기면 사라지니, 설정이 바뀌기 전에 <b>백업 파일</b>로 꼭 남겨 두세요.</span></p>
         <p><svg class="icon inline"><use href="#i-wand"/></svg><span>영수증 글자 읽기(OCR)는 처음 한 번 무료 도구(약 1~3MB)를 내려받아 <b>휴대폰 안에서</b> 처리해요. 인터넷이 없거나 글자가 흐리면 금액만 직접 입력하면 돼요.</span></p>
-        <p><svg class="icon inline"><use href="#i-info"/></svg><span>환율은 자동으로 바뀌지 않아요. 실제 결제한 환율로 직접 바꿔 주세요. 참고 기본 환율은 2027년 1월 기준이에요.</span></p>
+        <p><svg class="icon inline"><use href="#i-info"/></svg><span>환율은 여행 추가·수정 화면의 <b>실시간 환율 불러오기</b>나 여행지 칩으로 무료 공개 환율(하루 한 번 갱신)을 받아 넣을 수 있어요. 실제 카드 청구액과 다를 수 있으니 필요하면 직접 고쳐 주세요. 인터넷이 없으면 2027년 1월 기준 참고 환율을 넣어요.</span></p>
         <p class="about-credit"><a href="https://www.instagram.com/gotravel_log/" target="_blank" rel="noopener noreferrer">Made by @gotravel_log</a></p>
       </div>
 

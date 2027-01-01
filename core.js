@@ -62,6 +62,26 @@
   };
   var CURRENCY_ORDER = ['KRW', 'VND', 'JPY', 'USD', 'EUR', 'NZD', 'THB', 'CNY', 'TWD', 'SGD', 'HKD', 'GBP', 'AUD', 'PHP', 'MYR', 'IDR', 'CAD'];
 
+  /* 무료 공개 환율 API (API 키 없음 · CORS 허용 · 원화(KRW) 기준 · 하루 한 번 갱신) */
+  var RATE_API_URL = 'https://open.er-api.com/v6/latest/KRW';
+
+  /* 인기 여행지 원터치 프리셋 — 여행 추가/수정 시트 위쪽 칩.
+   * label: 칩에 보이는 이름 / name: 여행 이름 기본 제안에 쓰는 이름 / currency: 기본 통화 */
+  var TRIP_PRESETS = [
+    { key: 'jeju', label: '제주', name: '제주', currency: 'KRW' },
+    { key: 'phuquoc', label: '푸꾸옥', name: '푸꾸옥', currency: 'VND' },
+    { key: 'danang', label: '다낭/나트랑', name: '다낭·나트랑', currency: 'VND' },
+    { key: 'japan', label: '도쿄/오사카', name: '도쿄·오사카', currency: 'JPY' },
+    { key: 'thailand', label: '방콕/푸켓', name: '방콕·푸켓', currency: 'THB' },
+    { key: 'taipei', label: '타이베이', name: '타이베이', currency: 'TWD' },
+    { key: 'singapore', label: '싱가포르', name: '싱가포르', currency: 'SGD' },
+    { key: 'hongkong', label: '홍콩', name: '홍콩', currency: 'HKD' },
+    { key: 'europe', label: '유럽', name: '유럽', currency: 'EUR' },
+    { key: 'usa', label: '미국/괌', name: '미국·괌', currency: 'USD' },
+    { key: 'auckland', label: '오클랜드', name: '오클랜드', currency: 'NZD' },
+    { key: 'australia', label: '시드니/멜버른', name: '시드니·멜버른', currency: 'AUD' }
+  ];
+
   /* ------------------------------------------------------------------ *
    *  기본 도우미
    * ------------------------------------------------------------------ */
@@ -213,6 +233,95 @@
     if (!r) return null;
     var v = Number(krw) * r.unit / r.krw;
     return isFinite(v) ? v : null;
+  }
+
+  /* ------------------------------------------------------------------ *
+   *  실시간 환율 (open.er-api.com 무료 공개 API) · 인기 여행지 프리셋
+   * ------------------------------------------------------------------ */
+
+  function tripPreset(key) {
+    for (var i = 0; i < TRIP_PRESETS.length; i++) if (TRIP_PRESETS[i].key === key) return TRIP_PRESETS[i];
+    return null;
+  }
+
+  /* 여행 이름 기본 제안: 기간이 있으면 "푸꾸옥 3박 4일", 없으면 "푸꾸옥" */
+  function suggestTripName(presetOrKey, startDate, endDate) {
+    var p = typeof presetOrKey === 'string' ? tripPreset(presetOrKey) : presetOrKey;
+    if (!p) return '';
+    var stay = stayLabel({ startDate: startDate, endDate: endDate });
+    return stay ? p.name + ' ' + stay : p.name;
+  }
+
+  /* 환율 단위는 기존 참고 환율과 같은 규칙: 프리셋이 있으면 그 단위(100 VND·100 JPY·100 IDR), 없으면 1 */
+  function rateUnitFor(code) {
+    var c = CURRENCIES[String(code || '').toUpperCase()];
+    if (c && c.preset && c.preset.unit > 0) return c.preset.unit;
+    return 1;
+  }
+
+  /* 환율 숫자 반올림: 100 이상은 정수, 10 이상은 소수 1자리, 1 이상은 소수 2자리, 그 아래는 3~4자리.
+   * 예) 100 VND = 5.11원 · 100 JPY = 817원 · 1 USD = 1,330원 · 1 THB = 39원 (0 이 되면 null) */
+  function roundRateValue(v) {
+    v = Number(v);
+    if (!(v > 0) || !isFinite(v)) return null;
+    var dec = v >= 100 ? 0 : (v >= 10 ? 1 : (v >= 1 ? 2 : (v >= 0.01 ? 3 : 4)));
+    var r = roundTo(v, dec);
+    return r > 0 ? r : null;
+  }
+
+  /* unix 초(또는 밀리초) -> 한국 시간(KST) 날짜 문자열 YYYY-MM-DD */
+  function kstDateFromUnix(unix) {
+    var n = Number(unix);
+    if (!(n > 0) || !isFinite(n)) return '';
+    if (n > 1e11) n = n / 1000;
+    var d = new Date((n + 9 * 3600) * 1000);
+    if (!isFinite(d.getTime())) return '';
+    return pad4(d.getUTCFullYear()) + '-' + pad2(d.getUTCMonth() + 1) + '-' + pad2(d.getUTCDate());
+  }
+
+  /* open.er-api.com/v6/latest/KRW 응답을 앱에서 쓰는 모양으로 바꾼다.
+   * 응답의 rates 는 "1 KRW = 몇 단위" 라서 뒤집어 1 단위당 원화(krwPer)를 만든다.
+   * 모양이 이상하면 null. */
+  function parseRateApi(json) {
+    if (!json || typeof json !== 'object') return null;
+    if (json.result !== 'success') return null;
+    if (String(json.base_code || '').toUpperCase() !== 'KRW') return null;
+    if (!json.rates || typeof json.rates !== 'object') return null;
+    var krwPer = {};
+    Object.keys(json.rates).forEach(function (k) {
+      var code = String(k).toUpperCase();
+      var perKrw = Number(json.rates[k]);
+      if (!(perKrw > 0) || !isFinite(perKrw)) return;
+      if (code === 'KRW') return;
+      krwPer[code] = 1 / perKrw;
+    });
+    if (!(krwPer.USD > 0)) return null;
+    var unix = Number(json.time_last_update_unix) || 0;
+    var date = kstDateFromUnix(unix);
+    if (!date && typeof json.time_last_update_utc === 'string') {
+      var t = new Date(json.time_last_update_utc).getTime();
+      if (isFinite(t)) date = kstDateFromUnix(t / 1000);
+    }
+    return { base: 'KRW', updatedUnix: unix, updatedDate: date, krwPer: krwPer };
+  }
+
+  /* 파싱한 실시간 환율에서 통화 하나를 앱 환율 모양 { unit, krw } 로. 없으면 null. (KRW 는 환율이 필요 없어 null) */
+  function apiRateFor(parsed, code) {
+    if (!parsed || !parsed.krwPer) return null;
+    code = String(code || '').toUpperCase();
+    if (!code || code === 'KRW') return null;
+    var per = parsed.krwPer[code];
+    if (!(per > 0) || !isFinite(per)) return null;
+    var unit = rateUnitFor(code);
+    var krw = roundRateValue(per * unit);
+    if (!krw) return null;
+    return { unit: unit, krw: krw };
+  }
+
+  /* 환율 옆에 작게 붙이는 기준 시점 문구: "실시간 · 2027-01-01 기준" */
+  function liveRateTag(parsed) {
+    var d = parsed && parsed.updatedDate;
+    return d ? '실시간 · ' + d + ' 기준' : '실시간 환율';
   }
 
   /* 지출 1건의 원화 값 (표시값과 합계가 어긋나지 않게 항목별 반올림 값을 그대로 합산) */
@@ -488,7 +597,7 @@
   }
 
   /* ------------------------------------------------------------------ *
-   *  예시 데이터 — 푸꾸옥 5박 7일 예시
+   *  예시 데이터 — 푸꾸옥 6박 7일 예시 (2026-12-26 ~ 2027-01-01 = 6박 7일)
    * ------------------------------------------------------------------ */
 
   function createExampleTrip() {
@@ -499,7 +608,7 @@
     }
     var expenses = [
       ex(1, '2026-12-26', 'kr', 'flight', 'card', 1286400, 'KRW', '왕복 항공권 4인 · 사전 결제'),
-      ex(2, '2026-12-26', 'kr', 'stay', 'card', 1845000, 'KRW', '리조트 5박 · 조식 포함 · 사전 결제'),
+      ex(2, '2026-12-26', 'kr', 'stay', 'card', 1845000, 'KRW', '리조트 6박 · 조식 포함 · 사전 결제'),
       ex(3, '2026-12-26', 'kr', 'transport', 'card', 44000, 'KRW', '공항 리무진 4인'),
       ex(4, '2026-12-26', 'local', 'transport', 'qr', 285000, 'VND', '공항 → 리조트 그랩'),
       ex(5, '2026-12-26', 'local', 'food', 'card', 1250000, 'VND', '첫날 저녁 씨푸드'),
@@ -519,7 +628,7 @@
     ];
     return makeTrip({
       id: 'trip_example',
-      name: '푸꾸옥 5박 7일 예시',
+      name: '푸꾸옥 6박 7일 예시',
       startDate: '2026-12-26',
       endDate: '2027-01-01',
       currency: 'VND',
@@ -847,6 +956,10 @@
     METHODS: METHODS, METHOD_MAP: METHOD_MAP,
     REGIONS: REGIONS,
     CURRENCIES: CURRENCIES, CURRENCY_ORDER: CURRENCY_ORDER,
+    RATE_API_URL: RATE_API_URL, TRIP_PRESETS: TRIP_PRESETS,
+    tripPreset: tripPreset, suggestTripName: suggestTripName,
+    rateUnitFor: rateUnitFor, roundRateValue: roundRateValue, kstDateFromUnix: kstDateFromUnix,
+    parseRateApi: parseRateApi, apiRateFor: apiRateFor, liveRateTag: liveRateTag,
     currencyInfo: currencyInfo, isKnownCurrency: isKnownCurrency,
     roundTo: roundTo, uid: uid,
     parseAmountInput: parseAmountInput, formatNumber: formatNumber, formatMoney: formatMoney, formatKRW: formatKRW, pctOf: pctOf,

@@ -60,7 +60,8 @@
   /* ---------- 3. 예시 여행 — 합계 · 분리 · 결제수단 · 카테고리 ---------- */
   var state = TL.createExampleState();
   var trip = state.trips[0];
-  eq(trip.name, '푸꾸옥 5박 7일 예시', 'example trip name');
+  eq(trip.name, '푸꾸옥 6박 7일 예시', 'example trip name');
+  eq(trip.name, '푸꾸옥 ' + TL.stayLabel(trip) + ' 예시', 'example title matches stay badge');
   eq(trip.currency, 'VND', 'example currency');
   eq(trip.isExample, true, 'example flag');
   eq(trip.expenses.length, 18, 'example expense count');
@@ -373,6 +374,84 @@
   eq(TL.weekdayOf('2027-01-01'), '금', 'weekday 2027-01-01');
   eq(TL.tripDayCount({ startDate: '2027-01-03', endDate: '2027-01-03' }), 1, 'day count same day');
   eq(TL.stayLabel({ startDate: '2027-01-03', endDate: '2027-01-03' }), '당일치기', 'stayLabel day trip');
+
+  /* ---------- 15. 실시간 환율 — API 응답 파싱 · 단위 변환 ---------- */
+  var API_JSON = {
+    result: 'success', base_code: 'KRW',
+    time_last_update_unix: 1798761751, /* 2027-01-01 00:02:31 UTC = 09:02 KST */
+    rates: { KRW: 1, VND: 19.563839, JPY: 0.122351, USD: 0.000752, EUR: 0.000711, THB: 0.025627, TWD: 0.024947, PHP: 0.048393, IDR: 13.909133 }
+  };
+  var parsed = TL.parseRateApi(API_JSON);
+  ok(!!parsed, 'parseRateApi success');
+  eq(parsed.base, 'KRW', 'parseRateApi base');
+  eq(parsed.updatedDate, '2027-01-01', 'parseRateApi KST date');
+  near(parsed.krwPer.USD, 1329.787, 0.01, 'parseRateApi inverts rate (1 USD in KRW)');
+  eq(TL.liveRateTag(parsed), '실시간 · 2027-01-01 기준', 'liveRateTag');
+  eq(TL.liveRateTag({ updatedDate: '' }), '실시간 환율', 'liveRateTag no date');
+  eq(TL.kstDateFromUnix(1798761751), '2027-01-01', 'kstDateFromUnix');
+  eq(TL.kstDateFromUnix(1798761751 * 1000), '2027-01-01', 'kstDateFromUnix ms tolerated');
+  eq(TL.kstDateFromUnix(0), '', 'kstDateFromUnix invalid');
+
+  eq(TL.parseRateApi(null), null, 'parseRateApi null');
+  eq(TL.parseRateApi({ result: 'error', 'error-type': 'unknown-code' }), null, 'parseRateApi error');
+  eq(TL.parseRateApi({ result: 'success', base_code: 'USD', rates: { USD: 1 } }), null, 'parseRateApi wrong base');
+  eq(TL.parseRateApi({ result: 'success', base_code: 'KRW', rates: {} }), null, 'parseRateApi empty rates');
+  eq(TL.parseRateApi({ result: 'success', base_code: 'KRW', rates: { USD: 0 } }), null, 'parseRateApi zero rate dropped');
+
+  /* 단위 규칙: 100 VND · 100 JPY · 100 IDR 은 100 단위, 나머지는 1 단위 */
+  eq(TL.rateUnitFor('VND'), 100, 'unit VND 100');
+  eq(TL.rateUnitFor('JPY'), 100, 'unit JPY 100');
+  eq(TL.rateUnitFor('IDR'), 100, 'unit IDR 100');
+  eq(TL.rateUnitFor('USD'), 1, 'unit USD 1');
+  eq(TL.rateUnitFor('XYZ'), 1, 'unit custom 1');
+  var rVnd = TL.apiRateFor(parsed, 'VND');
+  eq(rVnd.unit, 100, 'api rate VND unit');
+  eq(rVnd.krw, 5.11, 'api rate VND krw (100 VND = 5.11원)');
+  eq(TL.apiRateFor(parsed, 'JPY').unit, 100, 'api rate JPY unit');
+  eq(TL.apiRateFor(parsed, 'JPY').krw, 817, 'api rate JPY krw (100 JPY = 817원)');
+  eq(TL.apiRateFor(parsed, 'USD').unit, 1, 'api rate USD unit');
+  eq(TL.apiRateFor(parsed, 'USD').krw, 1330, 'api rate USD krw');
+  eq(TL.apiRateFor(parsed, 'EUR').krw, 1406, 'api rate EUR krw');
+  eq(TL.apiRateFor(parsed, 'THB').krw, 39, 'api rate THB krw');
+  eq(TL.apiRateFor(parsed, 'TWD').krw, 40.1, 'api rate TWD krw');
+  eq(TL.apiRateFor(parsed, 'PHP').krw, 20.7, 'api rate PHP krw');
+  eq(TL.apiRateFor(parsed, 'IDR').krw, 7.19, 'api rate IDR krw (100 IDR = 7.19원)');
+  eq(TL.apiRateFor(parsed, 'KRW'), null, 'api rate KRW none');
+  eq(TL.apiRateFor(parsed, 'XYZ'), null, 'api rate unknown currency none');
+  eq(TL.apiRateFor(null, 'USD'), null, 'api rate null parsed');
+  /* 실시간 환율로 지출을 원화로 바꿔도 앱 계산과 같다 */
+  eq(TL.toKRW(1250000, rVnd), 63875, 'toKRW with live VND rate');
+  eq(TL.roundRateValue(5.11147), 5.11, 'roundRateValue 5.11');
+  eq(TL.roundRateValue(817.32), 817, 'roundRateValue 817');
+  eq(TL.roundRateValue(39.021), 39, 'roundRateValue 39');
+  eq(TL.roundRateValue(20.664), 20.7, 'roundRateValue 20.7');
+  eq(TL.roundRateValue(1406.47), 1406, 'roundRateValue 1406');
+  eq(TL.roundRateValue(0.00001), null, 'roundRateValue too small -> null');
+  eq(TL.roundRateValue(0), null, 'roundRateValue zero -> null');
+  eq(TL.RATE_API_URL.indexOf('https://open.er-api.com/v6/latest/KRW'), 0, 'rate api url');
+
+  /* ---------- 16. 인기 여행지 프리셋 · 여행 이름 제안 ---------- */
+  eq(TL.TRIP_PRESETS.length, 12, '12 trip presets');
+  eq(TL.TRIP_PRESETS.map(function (p) { return p.label + '(' + p.currency + ')'; }).join(' · '),
+    '제주(KRW) · 푸꾸옥(VND) · 다낭/나트랑(VND) · 도쿄/오사카(JPY) · 방콕/푸켓(THB) · 타이베이(TWD) · 싱가포르(SGD) · 홍콩(HKD) · 유럽(EUR) · 미국/괌(USD) · 오클랜드(NZD) · 시드니/멜버른(AUD)',
+    'trip preset labels and currencies');
+  TL.TRIP_PRESETS.forEach(function (p) {
+    ok(TL.isKnownCurrency(p.currency), 'preset currency known: ' + p.key);
+    ok(p.currency === 'KRW' || !!(TL.CURRENCIES[p.currency] && TL.CURRENCIES[p.currency].preset), 'preset has reference rate: ' + p.key);
+  });
+  var firstKeys = {};
+  var dupKey = false;
+  TL.TRIP_PRESETS.forEach(function (p) { if (firstKeys[p.key]) dupKey = true; firstKeys[p.key] = true; });
+  eq(dupKey, false, 'trip preset keys unique');
+  ok(TL.tripPreset('phuquoc') && TL.tripPreset('phuquoc').currency === 'VND', 'tripPreset lookup');
+  eq(TL.tripPreset('nope'), null, 'tripPreset unknown');
+  eq(TL.apiRateFor(parsed, TL.tripPreset('japan').currency).krw, 817, 'preset currency gets live rate');
+  eq(TL.suggestTripName('phuquoc', '2027-01-03', '2027-01-06'), '푸꾸옥 3박 4일', 'suggestTripName with stay');
+  eq(TL.suggestTripName('jeju', '2027-01-03', '2027-01-03'), '제주 당일치기', 'suggestTripName day trip');
+  eq(TL.suggestTripName('danang', null, null), '다낭·나트랑', 'suggestTripName without dates');
+  eq(TL.suggestTripName('europe', '2027-05-01', '2027-05-15'), '유럽 14박 15일', 'suggestTripName europe');
+  eq(TL.suggestTripName('nope', '2027-01-03', '2027-01-06'), '', 'suggestTripName unknown');
+  eq(TL.suggestTripName('phuquoc', '2027-01-03', '2027-01-06').length <= 40, true, 'suggested name fits 40 chars');
 
   /* ---------- 결과 ---------- */
   var out = [];
