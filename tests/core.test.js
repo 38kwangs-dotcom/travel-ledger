@@ -432,26 +432,37 @@
 
   /* ---------- 16. 인기 여행지 프리셋 · 여행 이름 제안 ---------- */
   eq(TL.TRIP_PRESETS.length, 12, '12 trip presets');
-  eq(TL.TRIP_PRESETS.map(function (p) { return p.label + '(' + p.currency + ')'; }).join(' · '),
-    '제주(KRW) · 푸꾸옥(VND) · 다낭/나트랑(VND) · 도쿄/오사카(JPY) · 방콕/푸켓(THB) · 타이베이(TWD) · 싱가포르(SGD) · 홍콩(HKD) · 유럽(EUR) · 미국/괌(USD) · 오클랜드(NZD) · 시드니/멜버른(AUD)',
+  eq(TL.TRIP_PRESETS.map(function (p) { return p.label + ' (' + p.currency + ')'; }).join(' · '),
+    '한국 (KRW) · 베트남 (VND) · 일본 (JPY) · 중국 (CNY) · 대만 (TWD) · 태국 (THB) · 싱가포르 (SGD) · 홍콩 (HKD) · 유럽 (EUR) · 미국 (USD) · 호주 (AUD) · 뉴질랜드 (NZD)',
     'trip preset labels and currencies');
   TL.TRIP_PRESETS.forEach(function (p) {
     ok(TL.isKnownCurrency(p.currency), 'preset currency known: ' + p.key);
     ok(p.currency === 'KRW' || !!(TL.CURRENCIES[p.currency] && TL.CURRENCIES[p.currency].preset), 'preset has reference rate: ' + p.key);
+    ok(p.label === p.name && !/[\/·]/.test(p.label), 'preset label is a single country name: ' + p.key);
   });
-  var firstKeys = {};
-  var dupKey = false;
-  TL.TRIP_PRESETS.forEach(function (p) { if (firstKeys[p.key]) dupKey = true; firstKeys[p.key] = true; });
+  var firstKeys = {}, firstCurrencies = {};
+  var dupKey = false, dupCurrency = false;
+  TL.TRIP_PRESETS.forEach(function (p) {
+    if (firstKeys[p.key]) dupKey = true; firstKeys[p.key] = true;
+    if (firstCurrencies[p.currency]) dupCurrency = true; firstCurrencies[p.currency] = true;
+  });
   eq(dupKey, false, 'trip preset keys unique');
-  ok(TL.tripPreset('phuquoc') && TL.tripPreset('phuquoc').currency === 'VND', 'tripPreset lookup');
+  eq(dupCurrency, false, 'trip preset currencies unique (no duplicate currency)');
+  eq(TL.TRIP_PRESETS.map(function (p) { return p.currency; }).join(','), 'KRW,VND,JPY,CNY,TWD,THB,SGD,HKD,EUR,USD,AUD,NZD', 'trip preset currency per country');
+  ok(TL.tripPreset('vietnam') && TL.tripPreset('vietnam').currency === 'VND', 'tripPreset lookup');
+  ok(TL.tripPreset('korea') && TL.tripPreset('korea').currency === 'KRW', 'tripPreset korea');
   eq(TL.tripPreset('nope'), null, 'tripPreset unknown');
   eq(TL.apiRateFor(parsed, TL.tripPreset('japan').currency).krw, 817, 'preset currency gets live rate');
-  eq(TL.suggestTripName('phuquoc', '2027-01-03', '2027-01-06'), '푸꾸옥 3박 4일', 'suggestTripName with stay');
-  eq(TL.suggestTripName('jeju', '2027-01-03', '2027-01-03'), '제주 당일치기', 'suggestTripName day trip');
-  eq(TL.suggestTripName('danang', null, null), '다낭·나트랑', 'suggestTripName without dates');
+  eq(TL.suggestTripName('vietnam', '2027-01-03', '2027-01-06'), '베트남 3박 4일', 'suggestTripName with stay');
+  eq(TL.suggestTripName('korea', '2027-01-03', '2027-01-03'), '한국 당일치기', 'suggestTripName day trip');
+  eq(TL.suggestTripName('china', null, null), '중국', 'suggestTripName without dates');
   eq(TL.suggestTripName('europe', '2027-05-01', '2027-05-15'), '유럽 14박 15일', 'suggestTripName europe');
+  eq(TL.suggestTripName('newzealand', '2027-02-01', '2027-02-05'), '뉴질랜드 4박 5일', 'suggestTripName newzealand');
+  TL.TRIP_PRESETS.forEach(function (p) {
+    eq(TL.suggestTripName(p.key, '2027-03-01', '2027-03-04'), p.label + ' 3박 4일', 'suggestTripName from country chip: ' + p.key);
+  });
   eq(TL.suggestTripName('nope', '2027-01-03', '2027-01-06'), '', 'suggestTripName unknown');
-  eq(TL.suggestTripName('phuquoc', '2027-01-03', '2027-01-06').length <= 40, true, 'suggested name fits 40 chars');
+  eq(TL.suggestTripName('vietnam', '2027-01-03', '2027-01-06').length <= 40, true, 'suggested name fits 40 chars');
 
   /* ---------- 17. 참여자 관리 ---------- */
   var pt = TL.makeTrip({ name: '정산 테스트', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });

@@ -66,20 +66,21 @@
   var RATE_API_URL = 'https://open.er-api.com/v6/latest/KRW';
 
   /* 인기 여행지 원터치 프리셋 — 여행 추가/수정 시트 위쪽 칩.
+   * 도시명 대신 국가·화폐 단위로 1:1 매칭(통화 중복 없음).
    * label: 칩에 보이는 이름 / name: 여행 이름 기본 제안에 쓰는 이름 / currency: 기본 통화 */
   var TRIP_PRESETS = [
-    { key: 'jeju', label: '제주', name: '제주', currency: 'KRW' },
-    { key: 'phuquoc', label: '푸꾸옥', name: '푸꾸옥', currency: 'VND' },
-    { key: 'danang', label: '다낭/나트랑', name: '다낭·나트랑', currency: 'VND' },
-    { key: 'japan', label: '도쿄/오사카', name: '도쿄·오사카', currency: 'JPY' },
-    { key: 'thailand', label: '방콕/푸켓', name: '방콕·푸켓', currency: 'THB' },
-    { key: 'taipei', label: '타이베이', name: '타이베이', currency: 'TWD' },
+    { key: 'korea', label: '한국', name: '한국', currency: 'KRW' },
+    { key: 'vietnam', label: '베트남', name: '베트남', currency: 'VND' },
+    { key: 'japan', label: '일본', name: '일본', currency: 'JPY' },
+    { key: 'china', label: '중국', name: '중국', currency: 'CNY' },
+    { key: 'taiwan', label: '대만', name: '대만', currency: 'TWD' },
+    { key: 'thailand', label: '태국', name: '태국', currency: 'THB' },
     { key: 'singapore', label: '싱가포르', name: '싱가포르', currency: 'SGD' },
     { key: 'hongkong', label: '홍콩', name: '홍콩', currency: 'HKD' },
     { key: 'europe', label: '유럽', name: '유럽', currency: 'EUR' },
-    { key: 'usa', label: '미국/괌', name: '미국·괌', currency: 'USD' },
-    { key: 'auckland', label: '오클랜드', name: '오클랜드', currency: 'NZD' },
-    { key: 'australia', label: '시드니/멜버른', name: '시드니·멜버른', currency: 'AUD' }
+    { key: 'usa', label: '미국', name: '미국', currency: 'USD' },
+    { key: 'australia', label: '호주', name: '호주', currency: 'AUD' },
+    { key: 'newzealand', label: '뉴질랜드', name: '뉴질랜드', currency: 'NZD' }
   ];
 
   /* ------------------------------------------------------------------ *
@@ -244,7 +245,7 @@
     return null;
   }
 
-  /* 여행 이름 기본 제안: 기간이 있으면 "푸꾸옥 3박 4일", 없으면 "푸꾸옥" */
+  /* 여행 이름 기본 제안: 기간이 있으면 "베트남 3박 4일", 없으면 "베트남" */
   function suggestTripName(presetOrKey, startDate, endDate) {
     var p = typeof presetOrKey === 'string' ? tripPreset(presetOrKey) : presetOrKey;
     if (!p) return '';
