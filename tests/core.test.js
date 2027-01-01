@@ -796,7 +796,8 @@
   eq(payload.r.VND.krw, 5.1, 'payload rate kept');
   eq(payload.p.join(','), '엄마,아빠', 'payload participant names');
   eq(payload.x.length, 18, 'payload 18 expenses');
-  eq(payload.x[0].length, 9, 'payload row has 9 fields');
+  eq(payload.x[0].length, 10, 'payload row has 10 fields');
+  eq(payload.x[0][9], 0, 'payload excluded flag 0 for normal expense');
   ok(JSON.stringify(payload).indexOf('data:image') === -1, 'payload excludes receipt image data');
   ok(JSON.stringify(payload).indexOf('receipt') === -1, 'payload has no receipt field');
   ok(JSON.stringify(payload).indexOf('base64') === -1, 'payload has no base64 receipt');
@@ -880,6 +881,134 @@
   eq(badRef.trips[0].expenses[0].payer, null, 'unknown payer normalized to null');
   eq(badRef.trips[0].expenses[0].split, null, 'unknown split normalized to null');
   eq(badRef.trips[0].settledTransfers.join(','), 'x', 'settledTransfers normalized (strings, unique)');
+
+  /* ---------- 19b. 지출별 '정산에서 제외' (excludeFromSettlement) ---------- */
+  var xTrip = TL.makeTrip({
+    id: 't_excl', name: '제외 테스트', startDate: '2027-03-01', endDate: '2027-03-03', currency: 'KRW',
+    participants: [{ id: 'pa_a', name: '나' }, { id: 'pa_b', name: '친구' }],
+    expenses: []
+  });
+  xTrip.expenses.push(TL.makeExpense({ id: 'xe1', date: '2027-03-01', region: 'kr', category: 'food', method: 'card', amount: 60000, memo: '저녁', payer: 'pa_a' }));
+  xTrip.expenses.push(TL.makeExpense({ id: 'xe2', date: '2027-03-02', region: 'kr', category: 'shopping', method: 'cash', amount: 15000, memo: '내 기념품', payer: 'pa_a', excludeFromSettlement: true }));
+  eq(xTrip.expenses[0].excludeFromSettlement, false, 'makeExpense excluded defaults to false');
+  eq(xTrip.expenses[1].excludeFromSettlement, true, 'makeExpense keeps excludeFromSettlement true');
+
+  /* 여행 총액·통계·CSV에는 그대로 */
+  var xSum = TL.computeSummary(xTrip);
+  eq(xSum.totalKRW, 75000, 'summary total includes excluded expense');
+  eq(xSum.count, 2, 'summary count includes excluded expense');
+  ok(TL.buildCSV(xTrip).indexOf('내 기념품') !== -1, 'CSV keeps excluded expense row');
+
+  /* 1/N 정산에서는 완전히 빠진다 */
+  var xS = TL.computeSettlement(xTrip);
+  eq(xS.totalKRW, 60000, 'settlement total excludes flagged expense');
+  eq(xS.count, 1, 'settlement count excludes flagged expense');
+  eq(xS.excludedCount, 1, 'settlement excludedCount 1');
+  eq(xS.excludedKRW, 15000, 'settlement excludedKRW 15,000');
+  eq(xS.perPerson, 30000, 'settlement perPerson from included only');
+  eq(xS.people[0].paid, 60000, 'settlement paid excludes flagged expense');
+  eq(xS.people[1].paid, 0, 'settlement second person paid 0');
+  eq(xS.people[0].share, 30000, 'settlement share excludes flagged expense');
+  eq(xS.people[1].share, 30000, 'settlement second share 30,000');
+  eq(xS.people[1].balance, -30000, 'settlement balance excludes flagged expense');
+  eq(xS.transfers.length, 1, 'settlement one transfer');
+  eq(xS.transfers[0].amount, 30000, 'settlement transfer 30,000');
+  eq(sumShares(xS), 60000, 'excluded: shares sum = included total');
+  eq(sumPaid(xS), 60000, 'excluded: paid sum = included total');
+  eq(sumBalance(xS), 0, 'excluded: balances sum 0');
+
+  var xText = TL.buildSettlementText(xTrip);
+  ok(xText.indexOf('총 60,000원 · 1건 · 2명') !== -1, 'excluded text total line uses included total/count');
+  ok(xText.indexOf('※ 정산 제외 1건(15,000원)은 계산에서 뺐어요') !== -1, 'excluded text has exclusion line');
+  ok(TL.buildSettlementText(trip).indexOf('정산 제외') === -1, 'no exclusion line when nothing excluded');
+
+  /* 현지 결제(VND) 제외 — 원화 환산 금액이 정산에서 빠지고 총액(통계)은 그대로 */
+  var xV = JSON.parse(JSON.stringify(trip));
+  xV.expenses[5].excludeFromSettlement = true;   /* ex06 240,000 VND = 12,240원 */
+  var xVS = TL.computeSettlement(xV);
+  eq(xVS.excludedCount, 1, 'VND excludedCount 1');
+  eq(xVS.excludedKRW, 12240, 'VND excludedKRW 12,240');
+  eq(xVS.count, 17, 'VND excluded count 17');
+  eq(xVS.totalKRW, 3887551 - 12240, 'VND excluded total drops by 12,240');
+  eq(sumShares(xVS), xVS.totalKRW, 'VND excluded shares sum = included total');
+  eq(TL.computeSummary(xV).totalKRW, 3887551, 'VND excluded summary total unchanged');
+  ok(TL.buildCSV(xV).indexOf('로컬 쌀국수 아침') !== -1, 'VND excluded CSV row kept');
+
+  /* 저장·정규화에도 플래그 유지 (없는 옛 데이터는 false) */
+  var xState = TL.normalizeState(JSON.parse(JSON.stringify({ version: TL.VERSION, activeTripId: 't_excl', trips: [xTrip], prefs: TL.defaultPrefs() })));
+  eq(xState.trips[0].expenses[1].excludeFromSettlement, true, 'normalizeState keeps excludeFromSettlement');
+  eq(xState.trips[0].expenses[0].excludeFromSettlement, false, 'normalizeState defaults excludeFromSettlement false');
+  var oldExp = TL.normalizeState({ trips: [{ id: 't1', name: 'x', startDate: '2027-01-01', endDate: '2027-01-02', currency: 'KRW',
+    expenses: [{ id: 'e1', date: '2027-01-01', region: 'kr', category: 'food', method: 'cash', amount: 1000 }] }] });
+  eq(oldExp.trips[0].expenses[0].excludeFromSettlement, false, 'old expense without flag normalizes to false');
+  eq('excludeFromSettlement' in xTrip.expenses[1], true, 'expense carries excludeFromSettlement field');
+
+  /* 공유 링크 왕복 — 플래그 포함, 옛 9필드 링크는 정산 포함으로 읽음 */
+  var xPl = TL.buildSharePayload(JSON.parse(JSON.stringify(xTrip)));
+  eq(xPl.x[0][9], 0, 'share payload excluded flag 0');
+  eq(xPl.x[1][9], 1, 'share payload excluded flag 1');
+  var xBack = TL.decodeSharePlain(TL.encodeSharePlain(JSON.parse(JSON.stringify(xTrip))));
+  ok(!!xBack, 'excluded share plain decode ok');
+  eq(xBack.x[1][9], true, 'share roundtrip keeps excluded flag');
+  eq(xBack.x[0][9], false, 'share roundtrip normal expense stays included');
+  var xImp = TL.payloadToTrip(xBack);
+  eq(xImp.expenses[1].excludeFromSettlement, true, 'imported expense keeps excludeFromSettlement');
+  eq(xImp.expenses[0].excludeFromSettlement, false, 'imported normal expense included');
+  eq(TL.computeSettlement(xImp).totalKRW, 60000, 'imported settlement excludes flagged');
+  eq(TL.computeSettlement(xImp).excludedCount, 1, 'imported settlement excludedCount 1');
+  var oldPl = TL.normalizeSharePayload({ v: 1, n: '옛 링크', s: '2027-01-01', e: '2027-01-02', c: 'KRW', r: {}, p: ['나', '친구'],
+    x: [['2027-01-01', 'kr', 'food', 'cash', 1000, 'KRW', '', 0, null]] });
+  ok(!!oldPl, 'old 9-field payload still accepted');
+  eq(oldPl.x[0][9], false, 'old 9-field payload defaults to included');
+  eq(TL.payloadToTrip(oldPl).expenses[0].excludeFromSettlement, false, 'old payload import stays included');
+  eq(TL.computeSettlement(TL.payloadToTrip(oldPl)).totalKRW, 1000, 'old payload settlement total 1,000');
+
+  /* 전부 제외된 경우 — 정산 0원·송금 없음, 총액·제외 안내는 유지 */
+  var aTrip = TL.makeTrip({
+    id: 't_all_excl', name: '전부 제외', startDate: '2027-03-01', endDate: '2027-03-02', currency: 'KRW',
+    participants: [{ id: 'pa_a', name: '나' }, { id: 'pa_b', name: '친구' }], expenses: []
+  });
+  aTrip.expenses.push(TL.makeExpense({ date: '2027-03-01', region: 'kr', category: 'food', method: 'card', amount: 20000, payer: 'pa_a', excludeFromSettlement: true }));
+  aTrip.expenses.push(TL.makeExpense({ date: '2027-03-02', region: 'kr', category: 'etc', method: 'cash', amount: 5000, payer: 'pa_b', excludeFromSettlement: true }));
+  var aS = TL.computeSettlement(aTrip);
+  eq(aS.totalKRW, 0, 'all excluded: settlement total 0');
+  eq(aS.perPerson, 0, 'all excluded: perPerson 0');
+  eq(aS.count, 0, 'all excluded: settlement count 0');
+  eq(aS.excludedCount, 2, 'all excluded: excludedCount 2');
+  eq(aS.excludedKRW, 25000, 'all excluded: excludedKRW 25,000');
+  eq(aS.transfers.length, 0, 'all excluded: no transfers');
+  eq(aS.settled, true, 'all excluded: settled true');
+  eq(aS.people[0].paid, 0, 'all excluded: person paid 0');
+  eq(aS.people[1].share, 0, 'all excluded: person share 0');
+  eq(aS.people[1].balance, 0, 'all excluded: person balance 0');
+  var aText = TL.buildSettlementText(aTrip);
+  ok(aText.indexOf('총 0원 · 0건 · 2명') !== -1, 'all excluded text total 0 / 0 count');
+  ok(aText.indexOf('정산 제외 2건(25,000원)') !== -1, 'all excluded text exclusion line');
+  ok(aText.indexOf('정산할 돈 없음') !== -1, 'all excluded text says nothing to settle');
+  eq(TL.computeSummary(aTrip).totalKRW, 25000, 'all excluded: trip total still 25,000');
+
+  /* 제외 지출은 참여자가 없어도 제외 건수·금액이 잡힌다 */
+  var noPaTrip = TL.makeTrip({ id: 't_nopa', name: '참여자 없음', startDate: '2027-03-01', endDate: '2027-03-02', currency: 'KRW', expenses: [] });
+  noPaTrip.expenses.push(TL.makeExpense({ date: '2027-03-01', region: 'kr', category: 'food', method: 'card', amount: 8000, excludeFromSettlement: true }));
+  var noPaS = TL.computeSettlement(noPaTrip);
+  eq(noPaS.hasSplit, false, 'no participants: hasSplit false');
+  eq(noPaS.excludedCount, 1, 'no participants: excludedCount still counted');
+  eq(noPaS.excludedKRW, 8000, 'no participants: excludedKRW still counted');
+  eq(noPaS.totalKRW, 0, 'no participants: settlement total 0');
+
+  /* 제외 지출에 나눌 사람이 남아 있어도 정산에는 영향 없음 */
+  var splitTrip = TL.makeTrip({
+    id: 't_excl_split', name: '제외 + 부분 나누기', startDate: '2027-03-01', endDate: '2027-03-02', currency: 'KRW',
+    participants: [{ id: 'pa_a', name: '나' }, { id: 'pa_b', name: '친구' }, { id: 'pa_c', name: '동생' }], expenses: []
+  });
+  splitTrip.expenses.push(TL.makeExpense({ date: '2027-03-01', region: 'kr', category: 'food', method: 'card', amount: 30000, payer: 'pa_a', excludeFromSettlement: true, split: ['pa_a'] }));
+  splitTrip.expenses.push(TL.makeExpense({ date: '2027-03-02', region: 'kr', category: 'tour', method: 'card', amount: 30000, payer: 'pa_b' }));
+  var spS = TL.computeSettlement(splitTrip);
+  eq(spS.totalKRW, 30000, 'excluded partial split ignored in settlement');
+  eq(spS.perPerson, 10000, 'excluded partial split: perPerson 10,000');
+  eq(spS.people[0].share, 10000, 'excluded partial split: all three share');
+  eq(spS.people[0].paid, 0, 'excluded partial split: payer not counted as paid');
+  eq(spS.people[1].paid, 30000, 'excluded partial split: pa_b paid 30,000');
 
   /* ---------- 20. 공유 코드 비동기 왕복 (CompressionStream 있으면 압축, 없으면 원본) ---------- */
   function runAsyncTests() {

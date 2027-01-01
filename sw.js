@@ -1,7 +1,7 @@
 /* 여행 경비 가계부 — 오프라인 캐시
  * 평소에는 항상 인터넷에서 새 파일을 먼저 받고(업데이트가 바로 반영),
  * 인터넷이 없을 때만 캐시에 저장해 둔 파일로 앱을 열어 줍니다. */
-var CACHE = 'travel-ledger-v5';
+var CACHE = 'travel-ledger-v6';
 var ASSETS = [
   './', './index.html', './styles.css', './core.js', './app.js',
   './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './apple-touch-icon.png'

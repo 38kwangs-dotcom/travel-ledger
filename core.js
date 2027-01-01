@@ -542,6 +542,9 @@
    *   결제자(나눌 사람에 있으면) → 없으면 첫 번째 참여자 순으로 1원씩 더한다.
    *   그래서 각 지출의 부담 합계 === 지출 금액, 전체 부담 합계 === 전체 지출 총액 (오차 0원).
    * - 송금: 그리디(가장 많이 받을 사람 ← 가장 많이 보낼 사람)로 최소에 가까운 송금 횟수.
+   * - excludeFromSettlement === true 인 지출은 여행 총액·통계에는 그대로 들어가고
+   *   이 정산 계산(나눠낼 총액 · 1인당 평균 · 낸 돈 · 부담 · 차액 · 송금)에서만 빠진다.
+   *   빠진 건수와 금액은 excludedCount · excludedKRW 로 따로 알려 준다.
    */
   function computeSettlement(trip) {
     var parts = normalizeParticipants(trip && trip.participants);
@@ -549,7 +552,9 @@
     var exps = (trip && trip.expenses) || [];
     var res = {
       hasSplit: n >= 2,
-      count: exps.length,
+      count: 0,
+      excludedCount: 0,
+      excludedKRW: 0,
       participantCount: n,
       totalKRW: 0,
       perPerson: 0,
@@ -557,12 +562,23 @@
       transfers: [],
       settled: true
     };
+    var settledExps = [];
+    exps.forEach(function (e) {
+      if (!e) return;
+      if (e.excludeFromSettlement === true) {
+        res.excludedCount++;
+        res.excludedKRW += expenseKRW(e, trip) || 0;
+        return;
+      }
+      settledExps.push(e);
+    });
+    res.count = settledExps.length;
     if (!n) return res;
 
     var idx = {}, paid = [], share = [];
     parts.forEach(function (p, i) { idx[p.id] = i; paid.push(0); share.push(0); });
 
-    exps.forEach(function (e) {
+    settledExps.forEach(function (e) {
       var krw = expenseKRW(e, trip);
       if (!krw) return;
       var pi = (e.payer && idx[e.payer] != null) ? idx[e.payer] : 0;
@@ -640,6 +656,7 @@
     var stay = stayLabel(trip);
     lines.push(period + (stay ? ' · ' + stay : ''));
     lines.push('총 ' + formatKRW(s.totalKRW) + ' · ' + s.count + '건' + (s.participantCount ? ' · ' + s.participantCount + '명' : ''));
+    if (s.excludedCount > 0) lines.push('※ 정산 제외 ' + s.excludedCount + '건(' + formatKRW(s.excludedKRW) + ')은 계산에서 뺐어요');
     if (s.participantCount >= 2) {
       lines.push('1인당 평균 ' + formatKRW(s.perPerson));
       lines.push('');
@@ -739,7 +756,8 @@
   }
 
   /* 여행 → 공유 페이로드. 영수증 사진(receipt)은 절대 넣지 않는다.
-   * x 행: [날짜, 구역, 카테고리, 결제수단, 금액, 통화, 메모, 결제자 인덱스, 나눌 사람 인덱스 배열|null] */
+   * x 행: [날짜, 구역, 카테고리, 결제수단, 금액, 통화, 메모, 결제자 인덱스, 나눌 사람 인덱스 배열|null, 정산 제외(1|0)]
+   * (옛 링크에는 10번째 값이 없어도 되고, 없으면 정산 포함으로 읽는다) */
   function buildSharePayload(trip) {
     if (!trip) return null;
     var participants = normalizeParticipants(trip.participants);
@@ -767,7 +785,8 @@
         e.date, region, e.category, e.method, Number(e.amount) || 0,
         region === 'kr' ? 'KRW' : String(e.currency || trip.currency || 'KRW').toUpperCase(),
         String(e.memo == null ? '' : e.memo).slice(0, 80),
-        participants.length ? pi : null, sp
+        participants.length ? pi : null, sp,
+        e.excludeFromSettlement === true ? 1 : 0
       ]);
       if (x.length > SHARE_MAX_EXPENSES) return;
     });
@@ -842,7 +861,8 @@
         mi.sort(function (a, b) { return a - b; });
         if (mi.length && mi.length < pnames.length) split = mi;
       }
-      x.push([date, region, row[2], row[3], roundTo(amt, region === 'kr' ? 0 : currencyInfo(cur).decimals), cur, memo, payer, split]);
+      var excl = row[9] === 1 || row[9] === true;
+      x.push([date, region, row[2], row[3], roundTo(amt, region === 'kr' ? 0 : currencyInfo(cur).decimals), cur, memo, payer, split, excl]);
     }
     return { v: 1, n: name, s: obj.s, e: obj.e, c: code, r: rates, p: pnames, x: x };
   }
@@ -864,7 +884,8 @@
       }
       return makeExpense({
         date: row[0], region: row[1], category: row[2], method: row[3], amount: row[4],
-        currency: row[5], memo: row[6], payer: payer, split: split
+        currency: row[5], memo: row[6], payer: payer, split: split,
+        excludeFromSettlement: row[9] === true
       });
     });
     return makeTrip({
@@ -1088,6 +1109,7 @@
       memo: String(input.memo == null ? '' : input.memo).slice(0, 120),
       payer: (typeof input.payer === 'string' && input.payer) ? input.payer : null,
       split: split,
+      excludeFromSettlement: input.excludeFromSettlement === true,
       receipt: receipt,
       createdAt: input.createdAt || Date.now()
     };
@@ -1122,6 +1144,7 @@
       memo: String(e.memo == null ? '' : e.memo).slice(0, 120),
       payer: (typeof e.payer === 'string' && e.payer) ? e.payer : null,
       split: split,
+      excludeFromSettlement: e.excludeFromSettlement === true,
       receipt: receipt,
       createdAt: Number(e.createdAt) || 0
     };
