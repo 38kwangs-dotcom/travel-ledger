@@ -633,6 +633,136 @@ input[type="date"].input::-webkit-date-and-time-value { text-align: left; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .toast-action { flex: none; min-height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, .16); color: #A5ECE2; font-size: 13px; font-weight: 800; cursor: pointer; }
 
+/* ---------- 참여자 (여행 폼 · 정산 탭) ---------- */
+.pa-editor { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
+.pa-editor:empty { display: none; }
+.pa-chip {
+  display: inline-flex; align-items: center; gap: 2px; min-height: 40px; padding: 0 4px 0 12px;
+  border-radius: 999px; background: var(--primary-soft); color: var(--primary-strong);
+  font-size: 13.5px; font-weight: 700; max-width: 100%;
+}
+.pa-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.pa-chip button {
+  width: 34px; height: 34px; flex: none; display: inline-flex; align-items: center; justify-content: center;
+  border: 0; border-radius: 50%; background: transparent; color: var(--primary-strong); cursor: pointer;
+}
+.pa-chip button .icon { width: 14px; height: 14px; }
+.pa-chip button:active { background: rgba(12, 107, 97, .14); }
+.pa-add-row { display: flex; gap: 8px; align-items: stretch; }
+.pa-add-row .input { flex: 1; min-width: 0; }
+.pa-add-row .btn { flex: none; min-height: 50px; padding: 0 14px; border-radius: 14px; font-size: 14px; }
+
+.pa-list { display: flex; flex-direction: column; margin-bottom: 10px; }
+.pa-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; }
+.pa-row + .pa-row { border-top: 1px solid var(--line-soft); }
+.pa-avatar {
+  width: 34px; height: 34px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  background: var(--primary-soft); color: var(--primary-strong); font-size: 14px; font-weight: 800;
+}
+.pa-name-input {
+  flex: 1; min-width: 0; height: 44px; padding: 0 11px; border: 1px solid transparent; border-radius: 11px;
+  background: var(--surface-soft); font-size: 15px; font-weight: 700; color: var(--ink); outline: none;
+}
+.pa-name-input:focus { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 3px rgba(12, 107, 97, .15); }
+.icon-btn.sm { width: 40px; height: 40px; }
+.icon-btn.sm .icon { width: 16px; height: 16px; }
+
+/* ---------- 지출 폼: 결제한 사람 · 나눌 사람 ---------- */
+.split-block { margin-bottom: 16px; padding: 12px 12px 2px; border: 1px solid #D7E6E0; border-radius: 18px; background: linear-gradient(180deg, #F1F7F4, #FAFCFA); }
+.split-block .field { margin-bottom: 12px; }
+.pick-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.pick-chip {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 14px;
+  border: 1.5px solid var(--line-strong); border-radius: 999px; background: var(--surface);
+  color: var(--ink-2); font-size: 13.5px; font-weight: 700; white-space: nowrap; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s, transform .08s;
+}
+.pick-chip .icon { width: 15px; height: 15px; }
+.pick-chip:active { transform: scale(.96); }
+.pick-chip.active[data-payer] { border-color: var(--primary); background: var(--primary); color: #fff; box-shadow: 0 8px 16px -10px rgba(12, 107, 97, .7); }
+.pick-chip.active[data-splitter] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-strong); box-shadow: inset 0 0 0 1px var(--primary); }
+.pick-chip.active[data-splitter] .icon { opacity: 1; }
+.pick-chip[data-splitter] .icon { opacity: .28; }
+
+/* ---------- 정산 탭 ---------- */
+.settle-total-card {
+  position: relative; overflow: hidden; margin-bottom: 12px; padding: 17px 16px 14px;
+  border-radius: 24px; color: #fff;
+  background: linear-gradient(152deg, #0E7C70 0%, #0B6863 46%, #0A505E 100%);
+  box-shadow: 0 18px 32px -20px rgba(8, 72, 80, .6), 0 2px 4px rgba(8, 50, 55, .14);
+}
+.settle-kicker { margin: 0; font-size: 12.5px; font-weight: 700; opacity: .95; }
+.settle-total { margin: 4px 0 12px; font-size: clamp(28px, 8.6vw, 36px); font-weight: 800; letter-spacing: -.035em; line-height: 1.1; font-feature-settings: "tnum" 1; white-space: nowrap; }
+.settle-total span { font-size: .55em; font-weight: 700; margin-left: 3px; }
+.settle-facts { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 7px; }
+.settle-facts > div { display: flex; flex-direction: column; gap: 1px; padding: 8px 8px; border-radius: 13px; background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .17); min-width: 0; }
+.settle-facts span { font-size: 11px; font-weight: 600; opacity: .92; }
+.settle-facts strong { font-size: 12.5px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-feature-settings: "tnum" 1; }
+
+.transfer-list { display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; }
+.transfer-row {
+  display: flex; align-items: center; gap: 11px; padding: 11px 12px;
+  border: 1px solid #D9E7E2; border-radius: 16px; background: var(--surface-soft);
+}
+.transfer-row.done { opacity: .62; background: #F1F5F1; }
+.transfer-row.done .transfer-amt { text-decoration: line-through; }
+.transfer-check {
+  width: 40px; height: 40px; flex: none; padding: 0; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; border: 2px solid var(--line-strong); background: #fff; color: transparent; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s, transform .08s;
+}
+.transfer-check .icon { width: 20px; height: 20px; stroke-width: 2.6; }
+.transfer-check:active { transform: scale(.94); }
+.transfer-row.done .transfer-check { background: var(--primary); border-color: var(--primary); color: #fff; }
+.transfer-body { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.transfer-who { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-size: 15px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+.transfer-who b { font-weight: 800; color: var(--ink); }
+.transfer-who .icon { width: 15px; height: 15px; color: var(--primary); }
+.transfer-amt { font-size: 20px; font-weight: 800; letter-spacing: -.02em; color: var(--primary-strong); white-space: nowrap; font-feature-settings: "tnum" 1; }
+.transfer-state { flex: none; padding: 2px 7px; border-radius: 999px; background: var(--primary-soft); color: var(--primary-strong); font-size: 10.5px; font-weight: 800; white-space: nowrap; }
+.settle-done-note { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; padding: 11px 12px; border-radius: 14px; background: var(--primary-soft); color: var(--primary-strong); font-size: 13.5px; font-weight: 700; }
+.settle-done-note .icon { width: 18px; height: 18px; }
+
+.settle-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: 4px; }
+.settle-table th, .settle-table td { padding: 8px 3px; text-align: right; font-feature-settings: "tnum" 1; vertical-align: middle; }
+.settle-table thead th { font-size: 11px; font-weight: 700; color: var(--muted); border-bottom: 1px solid var(--line); white-space: nowrap; }
+.settle-table thead th:first-child, .settle-table tbody th { text-align: left; }
+.settle-table tbody th { font-size: 13px; font-weight: 800; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settle-table tbody tr + tr th, .settle-table tbody tr + tr td { border-top: 1px solid var(--line-soft); }
+.settle-table td { font-size: 12.5px; font-weight: 700; color: var(--ink-2); white-space: nowrap; }
+.settle-table td.diff b { display: block; font-size: 13px; font-weight: 800; }
+.settle-table td.diff small { display: block; font-size: 10px; font-weight: 700; color: var(--muted); }
+.settle-table td.diff.plus b, .settle-table td.diff.plus small { color: var(--primary-strong); }
+.settle-table td.diff.minus b, .settle-table td.diff.minus small { color: var(--danger); }
+.settle-table td.diff.zero b { color: var(--muted); }
+.settle-table th:nth-child(1), .settle-table td:nth-child(1) { width: 20%; }
+.settle-table th:nth-child(2), .settle-table td:nth-child(2) { width: 27%; }
+.settle-table th:nth-child(3), .settle-table td:nth-child(3) { width: 27%; }
+.settle-table th:nth-child(4), .settle-table td:nth-child(4) { width: 26%; }
+
+.settle-share { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.settle-share .btn { min-height: 52px; }
+.share-note { display: flex; gap: 6px; margin: 2px 2px 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.share-note .icon.inline { flex: none; margin-top: 2px; color: var(--primary); width: 14px; height: 14px; }
+
+/* ---------- 공유 링크 · 가져오기 시트 ---------- */
+.share-lead { margin: 2px 0 10px; font-size: 14px; font-weight: 700; color: var(--ink); }
+.share-url {
+  width: 100%; min-height: 88px; padding: 11px 12px; resize: none; word-break: break-all;
+  border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface-soft);
+  font-size: 12.5px; line-height: 1.5; color: var(--ink-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.share-alt { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.share-alt .btn { min-height: 48px; font-size: 14px; }
+#importSheet .sheet-body, #shareSheet .sheet-body { padding-bottom: 14px; }
+.import-card { padding: 14px 14px 12px; border: 1px solid #D7E6E0; border-radius: 18px; background: linear-gradient(180deg, #EFF6F3, #FAFCFA); }
+.import-kicker { margin: 0; font-size: 11.5px; font-weight: 800; color: var(--primary); letter-spacing: .02em; }
+.import-name { margin: 3px 0 6px; font-size: 19px; font-weight: 800; letter-spacing: -.02em; color: var(--ink); }
+.import-meta { margin: 0; font-size: 13.5px; font-weight: 700; color: var(--ink-2); font-feature-settings: "tnum" 1; }
+.import-people { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.import-preview-note { margin: 12px 2px 8px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); }
+.import-preview-note b { color: var(--ink); font-weight: 800; }
+
 /* ---------- 넓은 화면 보정 ---------- */
 @keyframes flashPulse {
   0% { box-shadow: 0 0 0 0 rgba(17, 130, 118, .55); }

@@ -453,14 +453,401 @@
   eq(TL.suggestTripName('nope', '2027-01-03', '2027-01-06'), '', 'suggestTripName unknown');
   eq(TL.suggestTripName('phuquoc', '2027-01-03', '2027-01-06').length <= 40, true, 'suggested name fits 40 chars');
 
-  /* ---------- 결과 ---------- */
-  var out = [];
-  if (typeof console !== 'undefined' && console.log) console.log('core.test.js → pass ' + pass + ' / fail ' + fail);
-  if (fail) {
-    failures.forEach(function (f) { out.push('  ✗ ' + f); });
-    if (typeof console !== 'undefined' && console.log) console.log(out.join('\n'));
-    if (typeof process !== 'undefined' && process.exit) process.exit(1);
-    throw new Error(fail + ' tests failed');
+  /* ---------- 17. 참여자 관리 ---------- */
+  var pt = TL.makeTrip({ name: '정산 테스트', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  eq(Array.isArray(pt.participants) && pt.participants.length, 0, 'new trip has no participants by default');
+  eq(pt.settledTransfers.length, 0, 'new trip has empty settledTransfers');
+  eq(TL.addParticipant(pt, '  엄마 ').ok, true, 'add participant ok');
+  eq(pt.participants[0].name, '엄마', 'participant name trimmed');
+  ok(/^pa_/.test(pt.participants[0].id), 'participant id prefix');
+  eq(TL.addParticipant(pt, '').ok, false, 'empty participant name rejected');
+  eq(TL.addParticipant(pt, '   ').ok, false, 'blank participant name rejected');
+  eq(TL.addParticipant(pt, '엄마').ok, false, 'duplicate participant name rejected');
+  eq(TL.addParticipant(pt, '12345678901234567').ok, false, 'too long participant name rejected');
+  eq(TL.addParticipant(pt, '아빠').ok, true, 'add second participant');
+  var momId = pt.participants[0].id, dadId = pt.participants[1].id;
+  eq(TL.renameParticipant(pt, momId, '').ok, false, 'rename to empty rejected');
+  eq(TL.renameParticipant(pt, momId, '아빠').ok, false, 'rename to duplicate rejected');
+  eq(TL.renameParticipant(pt, momId, '엄마').ok, true, 'rename to same name ok');
+  eq(TL.renameParticipant(pt, momId, '엄빠').ok, true, 'rename ok');
+  eq(pt.participants[0].name, '엄빠', 'renamed participant');
+  TL.renameParticipant(pt, momId, '엄마');
+  eq(TL.renameParticipant(pt, 'ghost', '누구').ok, false, 'rename unknown participant rejected');
+  for (var pi2 = 0; pi2 < 10; pi2++) eq(TL.addParticipant(pt, '친구' + pi2).ok, true, 'add up to 12 allowed #' + pi2);
+  eq(pt.participants.length, TL.MAX_PARTICIPANTS, 'participants capped at max');
+  eq(TL.addParticipant(pt, '한명더').ok, false, '13th participant rejected');
+  var ptOver = TL.makeTrip({ name: 'x', startDate: '2027-02-01', endDate: '2027-02-02', currency: 'KRW', participants: [{ id: 'a', name: '나' }, { id: 'b', name: '나' }, { id: 'c', name: ' ' }, { id: 'a', name: '친구' }, null, '문자열이름'] });
+  eq(ptOver.participants.map(function (p) { return p.name; }).join(','), '나,친구,문자열이름', 'normalizeParticipants drops duplicates/blank, string names ok');
+  eq(ptOver.participants[1].id !== 'a', true, 'duplicate participant id gets new id');
+
+  /* 참여자를 빼면 그 사람의 결제·나눔 참조가 정리된다 */
+  var pr = TL.makeTrip({ name: 'x', startDate: '2027-02-01', endDate: '2027-02-02', currency: 'KRW', participants: [{ id: 'p0', name: 'A' }, { id: 'p1', name: 'B' }, { id: 'p2', name: 'C' }, { id: 'p3', name: 'D' }] });
+  pr.expenses.push(TL.makeExpense({ date: '2027-02-01', region: 'kr', category: 'food', method: 'cash', amount: 1000, payer: 'p0', split: ['p0', 'p1'] }));
+  eq(TL.removeParticipant(pr, 'p2'), true, 'remove unrelated participant');
+  eq(pr.participants.length, 3, 'participants after remove');
+  eq(pr.expenses[0].split.join(','), 'p0,p1', 'split kept when unrelated participant removed');
+  eq(TL.removeParticipant(pr, 'p1'), true, 'remove participant in split');
+  eq(pr.expenses[0].split.join(','), 'p0', 'removed participant dropped from split');
+  eq(pr.expenses[0].payer, 'p0', 'payer kept while still participant');
+  eq(TL.removeParticipant(pr, 'p0'), true, 'remove payer');
+  eq(pr.expenses[0].payer, null, 'payer cleared when payer removed');
+  eq(pr.expenses[0].split, null, 'split cleared when no splitter left');
+  eq(TL.removeParticipant(pr, 'ghost'), false, 'remove unknown returns false');
+
+  var ps = TL.makeTrip({ name: 'x', startDate: '2027-02-01', endDate: '2027-02-02', currency: 'KRW', participants: [{ id: 'p0', name: 'A' }, { id: 'p1', name: 'B' }] });
+  ps.expenses.push(TL.makeExpense({ date: '2027-02-01', region: 'kr', category: 'food', method: 'cash', amount: 5000, payer: 'p1', split: ['p1'] }));
+  TL.setParticipants(ps, [{ id: 'p0', name: 'A' }, { id: 'p1', name: 'B' }, { id: 'p2', name: 'C' }]);
+  eq(ps.participants.length, 3, 'setParticipants updates list');
+  eq(ps.expenses[0].payer, 'p1', 'setParticipants keeps valid payer');
+  eq(ps.expenses[0].split.join(','), 'p1', 'setParticipants keeps partial split');
+  var keepId = ps.participants[1].id;
+  TL.setParticipants(ps, [{ name: 'B2' }]);
+  eq(ps.expenses[0].payer, null, 'setParticipants clears payer that no longer exists');
+  eq(ps.participants.length, 1, 'setParticipants sets new list');
+  ok(keepId !== ps.participants[0].id, 'setParticipants without id creates new id');
+
+  /* ---------- 18. 1/N 정산 — 2인 · 3인 · 4인 · 부분 분할 · 반올림 ---------- */
+  function mkSplitTrip(names, rows) {
+    var t = TL.makeTrip({
+      name: '정산', startDate: '2027-02-01', endDate: '2027-02-02', currency: 'KRW',
+      participants: names.map(function (n, i) { return { id: 'p' + i, name: n }; })
+    });
+    rows.forEach(function (r) {
+      t.expenses.push(TL.makeExpense({
+        date: '2027-02-01', region: 'kr', category: 'food', method: 'cash', amount: r.amount, currency: 'KRW',
+        payer: r.payer == null ? null : 'p' + r.payer,
+        split: r.split ? r.split.map(function (i) { return 'p' + i; }) : null
+      }));
+    });
+    return t;
   }
-  if (typeof process !== 'undefined' && process.exit) process.exit(0);
+  function sumShares(s) { return s.people.reduce(function (a, p) { return a + p.share; }, 0); }
+  function sumPaid(s) { return s.people.reduce(function (a, p) { return a + p.paid; }, 0); }
+  function sumBalance(s) { return s.people.reduce(function (a, p) { return a + p.balance; }, 0); }
+
+  /* 2인 — 나눠떨어지지 않는 1원은 결제자가 부담 */
+  var t2 = mkSplitTrip(['나', '친구A'], [{ amount: 10001, payer: 0 }]);
+  var s2 = TL.computeSettlement(t2);
+  eq(s2.hasSplit, true, '2p hasSplit');
+  eq(s2.totalKRW, 10001, '2p total');
+  eq(s2.people[0].paid, 10001, '2p payer paid');
+  eq(s2.people[1].paid, 0, '2p other paid 0');
+  eq(s2.people[0].share, 5001, '2p remainder 1 won goes to payer');
+  eq(s2.people[1].share, 5000, '2p other share 5000');
+  eq(s2.people[0].balance, 5000, '2p payer balance +5000');
+  eq(s2.people[1].balance, -5000, '2p other balance -5000');
+  eq(sumShares(s2), s2.totalKRW, '2p shares sum = total (0 won error)');
+  eq(sumPaid(s2), s2.totalKRW, '2p paid sum = total');
+  eq(sumBalance(s2), 0, '2p balances sum = 0');
+  eq(s2.perPerson, 5001, '2p perPerson rounded');
+  eq(s2.transfers.length, 1, '2p one transfer');
+  eq(s2.transfers[0].from, 'p1', '2p transfer from other');
+  eq(s2.transfers[0].to, 'p0', '2p transfer to payer');
+  eq(s2.transfers[0].amount, 5000, '2p transfer amount');
+  eq(s2.transfers[0].fromName, '친구A', '2p transfer fromName');
+  eq(s2.settled, false, '2p not settled');
+  eq(TL.isSettlementDone(t2, s2), false, '2p not done before check');
+  t2.settledTransfers = [s2.transfers[0].key];
+  eq(TL.isSettlementDone(t2, s2), true, '2p done after transfer checked');
+  t2.settledTransfers = [];
+
+  /* 3인 — 100,000원을 한 명이 결제: 33,334 / 33,333 / 33,333 */
+  var t3 = mkSplitTrip(['나', '친구A', '친구B'], [{ amount: 100000, payer: 0 }]);
+  var s3 = TL.computeSettlement(t3);
+  eq(s3.totalKRW, 100000, '3p total');
+  eq(s3.people[0].share, 33334, '3p payer gets remainder → 33,334');
+  eq(s3.people[1].share, 33333, '3p share 33,333');
+  eq(s3.people[2].share, 33333, '3p share 33,333 (2)');
+  eq(sumShares(s3), 100000, '3p shares sum = total (0 won error)');
+  eq(sumBalance(s3), 0, '3p balances sum = 0');
+  eq(s3.people[0].balance, 66666, '3p payer +66,666');
+  eq(s3.people[1].balance, -33333, '3p -33,333');
+  eq(s3.people[2].balance, -33333, '3p -33,333 (2)');
+  eq(s3.transfers.length, 2, '3p two transfers (minimal)');
+  eq(s3.transfers[0].from, 'p1', '3p transfer from p1');
+  eq(s3.transfers[0].to, 'p0', '3p transfer to p0');
+  eq(s3.transfers[0].amount, 33333, '3p transfer 33,333');
+  eq(s3.transfers[1].from, 'p2', '3p transfer from p2');
+  eq(s3.transfers[1].amount, 33333, '3p second transfer 33,333');
+
+  /* 4인 — 부분 분할(둘만 나눔) 섞임 */
+  var t4 = mkSplitTrip(['A', 'B', 'C', 'D'], [
+    { amount: 120000, payer: 0, split: [0, 1] },   /* A가 냈고 A·B가 60,000씩 */
+    { amount: 80000, payer: 2 }                    /* C가 냈고 넷이 20,000씩 */
+  ]);
+  var s4 = TL.computeSettlement(t4);
+  eq(s4.totalKRW, 200000, '4p total');
+  eq(s4.people[0].paid, 120000, '4p A paid');
+  eq(s4.people[0].share, 80000, '4p A share = 60,000 + 20,000');
+  eq(s4.people[1].paid, 0, '4p B paid 0');
+  eq(s4.people[1].share, 80000, '4p B share = 60,000 + 20,000');
+  eq(s4.people[2].paid, 80000, '4p C paid');
+  eq(s4.people[2].share, 20000, '4p C share 20,000');
+  eq(s4.people[3].share, 20000, '4p D share 20,000');
+  eq(s4.people[0].balance, 40000, '4p A +40,000');
+  eq(s4.people[1].balance, -80000, '4p B -80,000');
+  eq(s4.people[2].balance, 60000, '4p C +60,000');
+  eq(s4.people[3].balance, -20000, '4p D -20,000');
+  eq(sumShares(s4), 200000, '4p shares sum = total');
+  eq(sumBalance(s4), 0, '4p balances sum = 0');
+  eq(s4.transfers.length, 3, '4p minimal 3 transfers');
+  eq(s4.transfers.reduce(function (a, x) { return a + x.amount; }, 0), 100000, '4p transfer amounts = total owed');
+  eq(s4.transfers.every(function (x) { return x.amount > 0; }), true, '4p all transfers positive');
+  var paidOut = {}, gotIn = {};
+  s4.transfers.forEach(function (x) { paidOut[x.from] = (paidOut[x.from] || 0) + x.amount; gotIn[x.to] = (gotIn[x.to] || 0) + x.amount; });
+  eq(paidOut.p1, 80000, '4p B sends all 80,000');
+  eq(paidOut.p3, 20000, '4p D sends all 20,000');
+  eq(gotIn.p0, 40000, '4p A receives 40,000');
+  eq(gotIn.p2, 60000, '4p C receives 60,000');
+  ok(s4.transfers.length <= 3, '4p transfer count <= n-1');
+
+  /* 부분 분할 + 홀수 금액 여러 건: 부담 합계 === 총액, 차액 합계 === 0 */
+  var tOdd = mkSplitTrip(['A', 'B', 'C', 'D'], [
+    { amount: 7777, payer: 1, split: [0, 1] },
+    { amount: 3333, payer: 2 },
+    { amount: 101, payer: 3, split: [2, 3] },
+    { amount: 9999, payer: 0 }
+  ]);
+  var sOdd = TL.computeSettlement(tOdd);
+  eq(sOdd.totalKRW, 21210, 'odd total');
+  eq(sumShares(sOdd), sOdd.totalKRW, 'odd shares sum = total (0 won error)');
+  eq(sumPaid(sOdd), sOdd.totalKRW, 'odd paid sum = total');
+  eq(sumBalance(sOdd), 0, 'odd balances sum = 0');
+  ok(sOdd.transfers.length <= 3, 'odd transfers <= n-1');
+  ok(sOdd.people.every(function (p) { return Math.abs(p.balance) === Math.abs(p.receive - p.pay); }), 'odd receive/pay mirrors balance');
+  eq(sOdd.people[0].share + sOdd.people[1].share >= 7777, true, 'partial 2-way split at least the amount');
+  var oddOut = {};
+  sOdd.transfers.forEach(function (x) { oddOut[x.from] = (oddOut[x.from] || 0) + x.amount; });
+  sOdd.people.forEach(function (p) { if (p.pay > 0) eq(oddOut[p.id], p.pay, 'odd debtor sends exactly ' + p.name); });
+
+  /* 결제자 없음 → 첫 번째 참여자, 나눌 사람에 없는 id는 무시 */
+  var tFallback = mkSplitTrip(['나', '친구A'], [{ amount: 1000 }]);
+  var sFb = TL.computeSettlement(tFallback);
+  eq(sFb.people[0].paid, 1000, 'missing payer → first participant pays');
+  eq(sFb.people[0].balance, 500, 'fallback payer balance +500');
+  eq(sFb.transfers.length, 1, 'fallback one transfer');
+  eq(sFb.transfers[0].from, 'p1', 'fallback other pays first');
+  var tGhostSplit = mkSplitTrip(['나', '친구A'], [{ amount: 1000, payer: 0, split: [1] }]);
+  tGhostSplit.expenses[0].split = ['p1', 'ghost'];
+  var sGs = TL.computeSettlement(tGhostSplit);
+  eq(sGs.people[0].share, 0, 'unknown split id ignored — payer share 0');
+  eq(sGs.people[1].share, 1000, 'only valid splitter bears all 1,000');
+  eq(sGs.transfers[0].amount, 1000, 'ghost split transfer 1,000');
+
+  /* 이미 정산 완료 — 각자 똑같이 냈으면 송금 0건 */
+  var tEven = mkSplitTrip(['나', '친구A'], [{ amount: 50000, payer: 0 }, { amount: 50000, payer: 1 }]);
+  var sEven = TL.computeSettlement(tEven);
+  eq(sEven.people[0].balance, 0, 'even A balance 0');
+  eq(sEven.people[1].balance, 0, 'even B balance 0');
+  eq(sEven.transfers.length, 0, 'even no transfers');
+  eq(sEven.settled, true, 'even settled = true');
+  eq(TL.isSettlementDone(tEven), true, 'even isSettlementDone = true');
+  ok(TL.buildSettlementText(tEven).indexOf('정산할 돈 없음') !== -1, 'even text says nothing to settle');
+
+  /* 참여자 없음(혼자 여행) */
+  var tAlone = TL.makeTrip({ name: '혼자', startDate: '2027-02-01', endDate: '2027-02-02', currency: 'KRW' });
+  tAlone.expenses.push(TL.makeExpense({ date: '2027-02-01', region: 'kr', category: 'food', method: 'cash', amount: 5000 }));
+  var sAlone = TL.computeSettlement(tAlone);
+  eq(sAlone.hasSplit, false, 'alone hasSplit false');
+  eq(sAlone.people.length, 0, 'alone no people');
+  eq(sAlone.transfers.length, 0, 'alone no transfers');
+  eq(sAlone.settled, true, 'alone settled true');
+  ok(TL.buildSettlementText(tAlone).indexOf('혼자 정산') !== -1, 'alone text has trip name');
+
+  /* 예시 여행 정산 — 2명(엄마·아빠) · 총액 3,887,551원 그대로 · 현지 결제는 원화 환산 */
+  var exS = TL.computeSettlement(trip);
+  eq(exS.totalKRW, 3887551, 'example settlement total unchanged');
+  eq(exS.count, 18, 'example settlement count 18');
+  eq(exS.participantCount, 2, 'example 2 participants');
+  eq(exS.people[0].name, '엄마', 'example first person 엄마');
+  eq(exS.people[1].name, '아빠', 'example second person 아빠');
+  eq(exS.people[0].paid, 1626825, 'example mom paid');
+  eq(exS.people[1].paid, 2260726, 'example dad paid');
+  eq(exS.people[0].share, 1960095, 'example mom share (includes own gift split)');
+  eq(exS.people[1].share, 1927456, 'example dad share');
+  eq(exS.people[0].balance, -333270, 'example mom pays -333,270');
+  eq(exS.people[1].balance, 333270, 'example dad receives +333,270');
+  eq(sumShares(exS), 3887551, 'example shares sum = total (0 won error)');
+  eq(sumPaid(exS), 3887551, 'example paid sum = total');
+  eq(sumBalance(exS), 0, 'example balances sum = 0');
+  eq(exS.transfers.length, 1, 'example one transfer');
+  eq(exS.transfers[0].fromName, '엄마', 'example transfer from 엄마');
+  eq(exS.transfers[0].toName, '아빠', 'example transfer to 아빠');
+  eq(exS.transfers[0].amount, 333270, 'example transfer amount 333,270');
+  var exText = TL.buildSettlementText(trip);
+  ok(exText.indexOf('🧾 푸꾸옥 6박 7일 예시 정산') === 0, 'settlement text title');
+  ok(exText.indexOf('총 3,887,551원 · 18건 · 2명') !== -1, 'settlement text total line');
+  ok(exText.indexOf('엄마 · 낸 돈 1,626,825원 · 부담 1,960,095원 · -333,270원 보낼 돈') !== -1, 'settlement text mom line');
+  ok(exText.indexOf('아빠 · 낸 돈 2,260,726원 · 부담 1,927,456원 · +333,270원 받을 돈') !== -1, 'settlement text dad line');
+  ok(exText.indexOf('엄마 → 아빠 333,270원') !== -1, 'settlement text transfer line');
+
+  /* ---------- 19. 공유 링크 페이로드 — 직렬화 · 영수증 제외 · 왕복 ---------- */
+  eq(TL.bytesToUtf8(TL.utf8ToBytes('한글😀abc→')), '한글😀abc→', 'utf8 encode/decode roundtrip');
+  eq(TL.bytesToUtf8(TL.b64UrlToBytes(TL.bytesToB64Url(TL.utf8ToBytes('엄마→아빠 333,270원')))), '엄마→아빠 333,270원', 'base64url roundtrip');
+  ok(/^[A-Za-z0-9_-]+$/.test(TL.bytesToB64Url(TL.utf8ToBytes('가나다라마바사'))), 'base64url alphabet is URL safe');
+  eq(TL.b64UrlToBytes('abcde'), null, 'base64url wrong length rejected');
+  eq(TL.b64UrlToBytes('ab!d'), null, 'base64url bad char rejected');
+  eq(TL.shareUrl('https://x.github.io/travel-ledger/#old', 'z.abc'), 'https://x.github.io/travel-ledger/#share=z.abc', 'shareUrl strips old hash');
+  eq(TL.shareCodeFromHash('#share=z.abc'), 'z.abc', 'shareCodeFromHash');
+  eq(TL.shareCodeFromHash('#other'), null, 'shareCodeFromHash other');
+  eq(TL.shareCodeFromHash(''), null, 'shareCodeFromHash empty');
+  eq(TL.SHARE_MAX_URL, 6000, 'SHARE_MAX_URL 6000');
+
+  var shareSrc = JSON.parse(JSON.stringify(trip));
+  shareSrc.expenses[4].receipt = { img: 'data:image/jpeg;base64,AAAA', addedAt: 1 };   /* 영수증 사진이 있어도 */
+  shareSrc.expenses[0].memo = '왕복 항공권 😀';                                        /* 이모지 포함 */
+  var payload = TL.buildSharePayload(shareSrc);
+  eq(payload.v, 1, 'payload version 1');
+  eq(payload.n, '푸꾸옥 6박 7일 예시', 'payload name');
+  eq(payload.s, '2026-12-26', 'payload start');
+  eq(payload.e, '2027-01-01', 'payload end');
+  eq(payload.c, 'VND', 'payload currency');
+  eq(payload.r.VND.krw, 5.1, 'payload rate kept');
+  eq(payload.p.join(','), '엄마,아빠', 'payload participant names');
+  eq(payload.x.length, 18, 'payload 18 expenses');
+  eq(payload.x[0].length, 9, 'payload row has 9 fields');
+  ok(JSON.stringify(payload).indexOf('data:image') === -1, 'payload excludes receipt image data');
+  ok(JSON.stringify(payload).indexOf('receipt') === -1, 'payload has no receipt field');
+  ok(JSON.stringify(payload).indexOf('base64') === -1, 'payload has no base64 receipt');
+  eq(payload.x[0][7], 0, 'payload ex01 payer index 0 (엄마)');
+  eq(payload.x[1][7], 1, 'payload ex02 payer index 1 (아빠)');
+  eq(payload.x[0][8], null, 'payload all-split stored as null');
+  eq(payload.x[15][8].join(','), '0', 'payload partial split ex16 = [0]');
+  eq(payload.x[0][6], '왕복 항공권 😀', 'payload memo emoji kept');
+  ok(TL.encodeSharePlain(shareSrc).length < 6000, 'example plain code fits under 6000 chars');
+
+  var plainCode = TL.encodeSharePlain(shareSrc);
+  ok(typeof plainCode === 'string' && plainCode.indexOf('r.') === 0, 'plain share code has r. prefix');
+  var backPl = TL.decodeSharePlain(plainCode);
+  ok(!!backPl, 'decodeSharePlain returns payload');
+  eq(backPl.n, '푸꾸옥 6박 7일 예시', 'plain roundtrip name');
+  eq(backPl.x.length, 18, 'plain roundtrip 18 expenses');
+  eq(backPl.x[0][6], '왕복 항공권 😀', 'plain roundtrip memo emoji');
+  eq(backPl.p.join(','), '엄마,아빠', 'plain roundtrip participants');
+  eq(TL.decodeSharePlain('z.abc'), null, 'decodeSharePlain rejects compressed prefix');
+  eq(TL.decodeSharePlain('r.'), null, 'decodeSharePlain empty');
+  eq(TL.decodeSharePlain('garbage'), null, 'decodeSharePlain garbage');
+  eq(TL.decodeSharePlain('r.!!!!'), null, 'decodeSharePlain bad chars');
+  var backTripPl = TL.payloadToTrip(backPl);
+  eq(TL.computeSettlement(backTripPl).totalKRW, 3887551, 'plain roundtrip settlement total');
+  eq(TL.computeSettlement(backTripPl).transfers[0].amount, 333270, 'plain roundtrip transfer amount');
+
+  var imp = TL.payloadToTrip(payload);
+  ok(!!imp && imp.id !== shareSrc.id, 'imported trip gets a new id');
+  ok(/^trip_/.test(imp.id), 'imported trip id prefix');
+  eq(imp.name, shareSrc.name, 'imported trip name');
+  eq(imp.startDate, '2026-12-26', 'imported trip start');
+  eq(imp.endDate, '2027-01-01', 'imported trip end');
+  eq(imp.currency, 'VND', 'imported trip currency');
+  eq(imp.rates.VND.krw, 5.1, 'imported trip rate');
+  eq(imp.isExample, false, 'imported trip is not example');
+  eq(imp.participants.map(function (p) { return p.name; }).join(','), '엄마,아빠', 'imported participants');
+  eq(imp.expenses.length, 18, 'imported expense count');
+  ok(imp.expenses[0].id !== 'ex01', 'imported expense gets new id');
+  eq(imp.expenses[4].receipt, null, 'imported receipt is null (photo excluded)');
+  eq(imp.expenses[0].amount, 1286400, 'imported amount kept');
+  eq(imp.expenses[0].payer, imp.participants[0].id, 'imported ex01 payer = 엄마(new id)');
+  eq(imp.expenses[1].payer, imp.participants[1].id, 'imported ex02 payer = 아빠(new id)');
+  eq(imp.expenses[15].split.length, 1, 'imported partial split kept');
+  eq(imp.expenses[15].split[0], imp.participants[0].id, 'imported partial split = 엄마(new id)');
+  eq(imp.expenses[0].split, null, 'imported all-split stays null');
+  var impS = TL.computeSettlement(imp);
+  eq(impS.totalKRW, 3887551, 'imported settlement total');
+  eq(impS.people[0].paid, 1626825, 'imported mom paid');
+  eq(impS.people[1].paid, 2260726, 'imported dad paid');
+  eq(impS.transfers.length, 1, 'imported one transfer');
+  eq(impS.transfers[0].fromName, '엄마', 'imported transfer from 엄마');
+  eq(impS.transfers[0].toName, '아빠', 'imported transfer to 아빠');
+  eq(impS.transfers[0].amount, 333270, 'imported transfer 333,270');
+
+  /* 이상한 페이로드는 거부 */
+  eq(TL.normalizeSharePayload(null), null, 'normalizeSharePayload null');
+  eq(TL.normalizeSharePayload({ v: 2 }), null, 'normalizeSharePayload wrong version');
+  eq(TL.normalizeSharePayload({ v: 1, n: '', s: '2027-01-01', e: '2027-01-02', c: 'KRW', x: [] }), null, 'normalizeSharePayload empty name');
+  eq(TL.normalizeSharePayload({ v: 1, n: 'x', s: 'bad', e: '2027-01-02', c: 'KRW', x: [] }), null, 'normalizeSharePayload bad date');
+  eq(TL.normalizeSharePayload({ v: 1, n: 'x', s: '2027-01-01', e: '2027-01-02', c: 'KRW', x: [['bad']] }), null, 'normalizeSharePayload bad row');
+  eq(TL.normalizeSharePayload({ v: 1, n: 'x', s: '2027-01-01', e: '2027-01-02', c: 'KRW', x: [['2027-01-01', 'kr', 'zzz', 'cash', 1000, 'KRW', '']] }), null, 'normalizeSharePayload bad category');
+  eq(TL.payloadToTrip({ v: 9 }), null, 'payloadToTrip invalid → null');
+  var dupPl = TL.normalizeSharePayload({ v: 1, n: 'x', s: '2027-01-01', e: '2027-01-02', c: 'KRW', r: {}, p: ['엄마', '아빠', '엄마'], x: [['2027-01-01', 'kr', 'food', 'cash', 1000, 'KRW', '', 2, null]] });
+  eq(dupPl.p.join(','), '엄마,아빠', 'duplicate participant name dropped');
+  eq(dupPl.x[0][7], 0, 'duplicate participant index remapped to first');
+  var tripFromDup = TL.payloadToTrip(dupPl);
+  eq(tripFromDup.participants.length, 2, 'imported duplicate-participant payload has 2 people');
+  eq(tripFromDup.expenses[0].payer, tripFromDup.participants[0].id, 'remapped payer resolves');
+
+  /* 저장 데이터 정규화에도 참여자·정산 참조가 살아남는다 */
+  var rtSplit = TL.normalizeState(JSON.parse(JSON.stringify(state)));
+  eq(rtSplit.trips[0].participants.map(function (p) { return p.name; }).join(','), '엄마,아빠', 'normalizeState keeps participants');
+  eq(rtSplit.trips[0].expenses[0].payer, 'pa_mom', 'normalizeState keeps payer');
+  eq(rtSplit.trips[0].expenses[1].payer, 'pa_dad', 'normalizeState keeps payer 2');
+  eq(rtSplit.trips[0].expenses[15].split.join(','), 'pa_mom', 'normalizeState keeps split');
+  eq(TL.computeSettlement(rtSplit.trips[0]).transfers[0].amount, 333270, 'normalized example settlement unchanged');
+  var badRef = TL.normalizeState({ trips: [{ id: 't1', name: 'x', startDate: '2027-01-01', endDate: '2027-01-02', currency: 'KRW',
+    participants: [{ id: 'a', name: '나' }, { id: 'b', name: '친구' }],
+    expenses: [{ id: 'e1', date: '2027-01-01', region: 'kr', category: 'food', method: 'cash', amount: 1000, payer: 'ghost', split: ['ghost'] }],
+    settledTransfers: ['x', 'x', 123, null] }] });
+  eq(badRef.trips[0].expenses[0].payer, null, 'unknown payer normalized to null');
+  eq(badRef.trips[0].expenses[0].split, null, 'unknown split normalized to null');
+  eq(badRef.trips[0].settledTransfers.join(','), 'x', 'settledTransfers normalized (strings, unique)');
+
+  /* ---------- 20. 공유 코드 비동기 왕복 (CompressionStream 있으면 압축, 없으면 원본) ---------- */
+  function runAsyncTests() {
+    if (typeof TL.encodeShareCode !== 'function' || typeof Promise === 'undefined') return Promise.resolve();
+    return TL.encodeShareCode(shareSrc).then(function (code) {
+      ok(typeof code === 'string' && (code.indexOf('z.') === 0 || code.indexOf('r.') === 0), 'encodeShareCode returns z./r. code');
+      if (typeof CompressionStream === 'function' && typeof DecompressionStream === 'function') {
+        eq(code.charAt(0), 'z', 'compressed (z.) code when CompressionStream is available');
+        ok(code.length < plainCode.length, 'compressed code shorter than plain code');
+      } else {
+        eq(code.charAt(0), 'r', 'plain (r.) fallback code without CompressionStream');
+      }
+      return TL.decodeShareCode(code).then(function (back) {
+        ok(!!back, 'decodeShareCode returns payload');
+        if (back) {
+          eq(back.n, shareSrc.name, 'async roundtrip name');
+          eq(back.p.join(','), '엄마,아빠', 'async roundtrip participants');
+          eq(back.x.length, 18, 'async roundtrip 18 expenses');
+          eq(back.x[0][6], '왕복 항공권 😀', 'async roundtrip memo');
+          eq(back.x[15][8].join(','), '0', 'async roundtrip partial split');
+          eq(JSON.stringify(back).indexOf('data:image'), -1, 'async roundtrip excludes receipt');
+          var tr = TL.payloadToTrip(back);
+          eq(TL.computeSettlement(tr).totalKRW, 3887551, 'async roundtrip settlement total');
+          eq(TL.computeSettlement(tr).transfers[0].amount, 333270, 'async roundtrip transfer');
+        }
+        return TL.decodeShareCode('z.@@@').then(function (bad) {
+          eq(bad, null, 'decodeShareCode invalid compressed → null');
+        });
+      });
+    });
+  }
+
+  /* ---------- 결과 ---------- */
+  function finalReport() {
+    if (typeof console !== 'undefined' && console.log) console.log('core.test.js → pass ' + pass + ' / fail ' + fail);
+    if (fail) {
+      var out = failures.map(function (f) { return '  ✗ ' + f; });
+      if (typeof console !== 'undefined' && console.log) console.log(out.join('\n'));
+      if (typeof process !== 'undefined' && process.exit) process.exit(1);
+      throw new Error(fail + ' tests failed');
+    }
+    if (typeof process !== 'undefined' && process.exit) process.exit(0);
+    return { pass: pass, fail: fail };
+  }
+  var __testResult = { pass: 0, fail: 0, done: false };
+  var __done = Promise.resolve().then(runAsyncTests).then(function () {
+    __testResult = { pass: pass, fail: fail, failures: failures.slice(), done: true };
+    if (typeof globalThis !== 'undefined') globalThis.__tlTestResult = __testResult;
+    finalReport();
+    return __testResult;
+  }, function (err) {
+    fail++; failures.push('async test crashed: ' + ((err && err.message) || err));
+    __testResult = { pass: pass, fail: fail, failures: failures.slice(), done: true };
+    if (typeof globalThis !== 'undefined') globalThis.__tlTestResult = __testResult;
+    finalReport();
+    return __testResult;
+  });
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__tlTestResult = __testResult;
+    globalThis.__tlTestDone = __done;
+  }
 })();
