@@ -1719,7 +1719,7 @@
     if (p.currency !== 'KRW') requestLiveRate({ chip: true });
   }
 
-  /* 날짜를 바꿨을 때, 이름을 아직 안 썼으면 "푸꾸옥 5박 6일"처럼 박수를 맞춰 준다 */
+  /* 날짜를 바꿨을 때, 이름을 아직 안 썼으면 "베트남 5박 6일"처럼 박수를 맞춰 준다 */
   function refreshAutoTripName() {
     var tf = ui.tripForm;
     if (!tf || !tf.autoName || !tf.presetKey) return;
