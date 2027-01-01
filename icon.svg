@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="여행 경비 가계부">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14968A"/>
+      <stop offset="0.52" stop-color="#0C6F6B"/>
+      <stop offset="1" stop-color="#094B58"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="114" fill="url(#bg)"/>
+  <circle cx="398" cy="116" r="52" fill="#F6B26B"/>
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M148 98v308l36.7-27 36.6 27 36.7-27 36.6 27 36.7-27 36.7 27V98l-36.7 27-36.7-27-36.6 27-36.7-27-36.6 27L148 98Z" stroke-width="25"/>
+    <path d="M198 180h116M198 234h116M198 288h68" stroke-width="21"/>
+  </g>
+</svg>
