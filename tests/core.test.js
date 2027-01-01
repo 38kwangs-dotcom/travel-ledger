@@ -517,6 +517,86 @@
   eq(ps.participants.length, 1, 'setParticipants sets new list');
   ok(keepId !== ps.participants[0].id, 'setParticipants without id creates new id');
 
+  /* ---------- 17b. 첫 동행자 추가 시 '나' 자동 포함 · 1명만 있을 때 '나' 원탭 추가 ---------- */
+  eq(TL.SELF_NAME, '나', 'SELF_NAME is 나');
+
+  /* 참여자 0명에서 '나'가 아닌 이름을 추가하면 ['나', 이름] 2명이 된다 */
+  var pw = TL.makeTrip({ name: '자동 포함', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  var pwAdd = TL.addParticipantWithSelf(pw, '  남편 ');
+  eq(pwAdd.ok, true, 'withSelf: first other name ok');
+  eq(pwAdd.addedSelf, true, 'withSelf: addedSelf true on empty trip');
+  eq(pwAdd.participant.name, '남편', 'withSelf: returned participant is the entered name');
+  eq(pw.participants.map(function (p) { return p.name; }).join(','), '나,남편', 'withSelf: auto includes 나 first then 남편');
+  eq(pw.participants[1], pwAdd.participant, 'withSelf: participant object is in trip list');
+  ok(pw.participants.every(function (p) { return /^pa_/.test(p.id); }), 'withSelf: both get participant ids');
+  ok(pw.participants[0].id !== pw.participants[1].id, 'withSelf: ids differ');
+
+  /* 실패는 목록을 바꾸지 않는다 */
+  eq(TL.addParticipantWithSelf(pw, '남편').ok, false, 'withSelf: duplicate rejected');
+  eq(pw.participants.length, 2, 'withSelf: duplicate leaves list unchanged');
+  var pwEmpty = TL.makeTrip({ name: '빈 이름', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  eq(TL.addParticipantWithSelf(pwEmpty, '   ').ok, false, 'withSelf: blank name rejected');
+  eq(pwEmpty.participants.length, 0, 'withSelf: blank name does not add 나');
+  eq(TL.addParticipantWithSelf(pwEmpty, '12345678901234567').ok, false, 'withSelf: too long name rejected');
+  eq(pwEmpty.participants.length, 0, 'withSelf: too long name does not add 나');
+
+  /* '나' 자체를 넣으면 '나' 1명만 */
+  var pwSelf = TL.makeTrip({ name: '나만', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  var pwSelfRes = TL.addParticipantWithSelf(pwSelf, '나');
+  eq(pwSelfRes.ok, true, 'withSelf: 나 itself ok');
+  eq(pwSelfRes.addedSelf, false, 'withSelf: 나 itself does not double-add');
+  eq(pwSelf.participants.map(function (p) { return p.name; }).join(','), '나', 'withSelf: 나 alone is 1 person');
+  var pwSecond = TL.addParticipantWithSelf(pwSelf, '친구A');
+  eq(pwSecond.ok, true, 'withSelf: next name after 나 ok');
+  eq(pwSecond.addedSelf, false, 'withSelf: no auto self when 나 already there');
+  eq(pwSelf.participants.map(function (p) { return p.name; }).join(','), '나,친구A', 'withSelf: appends friend after 나');
+
+  /* 이미 참여자가 있는 여행에서는 '나'를 끼워 넣지 않는다 */
+  var pwOther = TL.makeTrip({ name: '기존', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW', participants: [{ id: 'p0', name: '엄마' }] });
+  TL.addParticipantWithSelf(pwOther, '아빠');
+  eq(pwOther.participants.map(function (p) { return p.name; }).join(','), '엄마,아빠', 'withSelf: non-empty trip gets no auto 나');
+
+  /* 자동 포함 직후 1/N 정산이 바로 계산된다 (결제자·나눌 사람 없는 지출 = '나' 결제 · 전체 균등) */
+  var pwTrip = TL.makeTrip({ name: '즉시 정산', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  pwTrip.expenses.push(TL.makeExpense({ date: '2027-02-01', region: 'kr', category: 'food', method: 'card', amount: 30000, currency: 'KRW' }));
+  pwTrip.expenses.push(TL.makeExpense({ date: '2027-02-02', region: 'kr', category: 'transport', method: 'cash', amount: 10001, currency: 'KRW' }));
+  eq(TL.computeSettlement(pwTrip).hasSplit, false, 'before auto self: 0 participants, no split');
+  TL.addParticipantWithSelf(pwTrip, '남편');
+  var pwS = TL.computeSettlement(pwTrip);
+  eq(pwS.hasSplit, true, 'auto self: settlement opens immediately');
+  eq(pwS.participantCount, 2, 'auto self: 2 participants');
+  eq(pwS.people.map(function (p) { return p.name; }).join(','), '나,남편', 'auto self: people are 나,남편');
+  eq(pwS.totalKRW, 40001, 'auto self: total KRW');
+  eq(pwS.people[0].paid, 40001, 'auto self: no-payer expenses default to 나');
+  eq(pwS.people[1].paid, 0, 'auto self: 남편 paid 0');
+  eq(pwS.people[0].share + pwS.people[1].share, 40001, 'auto self: shares sum = total');
+  eq(pwS.transfers.length, 1, 'auto self: one transfer');
+  eq(pwS.transfers[0].fromName, '남편', 'auto self: 남편 sends');
+  eq(pwS.transfers[0].toName, '나', 'auto self: 나 receives');
+  eq(pwS.transfers[0].amount, 20000, 'auto self: 남편 sends half (rounded down)');
+
+  /* 남편만 저장된 여행에 '나' 원탭 추가 — 맨 앞에 들어가고 남편 id 유지 */
+  var soloTrip = TL.makeTrip({ name: '남편만', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW', participants: [{ id: 'p9', name: '남편' }] });
+  soloTrip.expenses.push(TL.makeExpense({ date: '2027-02-01', region: 'kr', category: 'food', method: 'card', amount: 20000, currency: 'KRW' }));
+  soloTrip.settledTransfers = ['old'];
+  var selfRes = TL.addSelfParticipant(soloTrip);
+  eq(selfRes.ok, true, 'addSelfParticipant: ok on 남편-only trip');
+  eq(selfRes.participant.name, '나', 'addSelfParticipant: returns 나');
+  eq(soloTrip.participants.map(function (p) { return p.name; }).join(','), '나,남편', 'addSelfParticipant: 나 goes first → 나,남편');
+  eq(soloTrip.participants[1].id, 'p9', 'addSelfParticipant: 남편 id preserved');
+  eq(soloTrip.settledTransfers.length, 0, 'addSelfParticipant: settled checkmarks reset');
+  var soloS = TL.computeSettlement(soloTrip);
+  eq(soloS.people[0].paid, 20000, 'addSelfParticipant: default payer becomes 나');
+  eq(soloS.transfers.length, 1, 'addSelfParticipant: one transfer computed');
+  eq(soloS.transfers[0].fromName, '남편', 'addSelfParticipant: 남편 → 나');
+  eq(soloS.transfers[0].amount, 10000, 'addSelfParticipant: half amount');
+  eq(TL.addSelfParticipant(soloTrip).ok, false, 'addSelfParticipant: already has 나 rejected');
+  eq(soloTrip.participants.length, 2, 'addSelfParticipant: rejected call leaves list unchanged');
+  var soloEmpty = TL.makeTrip({ name: '빈', startDate: '2027-02-01', endDate: '2027-02-03', currency: 'KRW' });
+  eq(TL.addSelfParticipant(soloEmpty).ok, true, 'addSelfParticipant: adds 나 on empty trip');
+  eq(soloEmpty.participants.map(function (p) { return p.name; }).join(','), '나', 'addSelfParticipant: empty trip becomes 나 only');
+  eq(TL.addSelfParticipant(null).ok, false, 'addSelfParticipant: null trip rejected');
+
   /* ---------- 18. 1/N 정산 — 2인 · 3인 · 4인 · 부분 분할 · 반올림 ---------- */
   function mkSplitTrip(names, rows) {
     var t = TL.makeTrip({
