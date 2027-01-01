@@ -70,6 +70,11 @@
   var ocrState = { busy: false, cancelled: false };
   var tessPromise = null;
 
+  /* 실시간 환율: 한 번 불러온 값은 30분 동안 다시 씁니다(칩을 여러 번 눌러도 요청은 한 번) */
+  var FX_STALE_MS = 30 * 60 * 1000;
+  var FX_FAIL_MSG = '실시간 환율을 못 불러와서 참고 환율을 넣었어요';
+  var liveFx = { data: null, at: 0, pending: null };
+
   function persist() {
     try {
       localStorage.setItem(LS_KEY, JSON.stringify(state));
@@ -1134,11 +1139,11 @@
     code = code || '';
     var wrap = $('tfRateWrap');
     $('tfCode').textContent = code || '통화';
+    tf.liveDate = '';
     if (!code || code === 'KRW') {
       wrap.classList.add('hidden');
-      $('tfRateHelp').textContent = '';
-      $('tfRatePresetHint').textContent = '';
       tf.rateSource = 'none';
+      updateRateHelp();
       return;
     }
     wrap.classList.remove('hidden');
@@ -1166,7 +1171,12 @@
     if (!tf) return;
     var code = getTripFormCurrency();
     var hint = $('tfRatePresetHint');
-    if (!code || code === 'KRW') { $('tfRateHelp').textContent = ''; hint.textContent = ''; return; }
+    var liveTag = $('tfRateLive');
+    if (!code || code === 'KRW') {
+      $('tfRateHelp').textContent = ''; hint.textContent = '';
+      liveTag.textContent = ''; liveTag.classList.add('hidden');
+      return;
+    }
     var unit = Number($('tfUnit').value) || 0;
     var krw = TL.parseAmountInput($('tfRate').value);
     if (unit > 0 && krw != null && krw > 0) {
@@ -1178,7 +1188,178 @@
     } else {
       $('tfRateHelp').textContent = '현지 돈 몇 단위가 몇 원인지 적어 주세요. 예) 100 VND = 5.1원';
     }
-    hint.textContent = tf.rateSource === 'preset' ? '참고 기본 환율이에요. 실제 결제한 환율로 꼭 바꿔 주세요.' : '';
+    if (tf.rateSource === 'preset') hint.textContent = '참고 기본 환율이에요. 실제 결제한 환율로 꼭 바꿔 주세요.';
+    else if (tf.rateSource === 'live') hint.textContent = '인터넷에서 불러온 실시간 환율이에요. 실제 카드 청구액과 다르면 직접 고쳐 주세요.';
+    else hint.textContent = '';
+    if (tf.rateSource === 'live') {
+      liveTag.textContent = TL.liveRateTag({ updatedDate: tf.liveDate });
+      liveTag.classList.remove('hidden');
+    } else {
+      liveTag.textContent = '';
+      liveTag.classList.add('hidden');
+    }
+  }
+
+  /* ---------- 실시간 환율 · 인기 여행지 칩 ---------- */
+
+  function fetchLiveRates(force) {
+    if (!force && liveFx.data && (Date.now() - liveFx.at) < FX_STALE_MS) return Promise.resolve(liveFx.data);
+    if (liveFx.pending) return liveFx.pending;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(null);
+    var p = new Promise(function (resolve) {
+      var finished = false, ctrl = null;
+      try { if (typeof AbortController !== 'undefined') ctrl = new AbortController(); } catch (e) { ctrl = null; }
+      function finish(val) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (val && val.krwPer) { liveFx.data = val; liveFx.at = Date.now(); }
+        resolve(val);
+      }
+      var timer = setTimeout(function () {
+        try { if (ctrl) ctrl.abort(); } catch (e) { /* noop */ }
+        finish(null);
+      }, 9000);
+      if (typeof fetch !== 'function') { finish(null); return; }
+      var init = { cache: 'no-store' };
+      if (ctrl) init.signal = ctrl.signal;
+      fetch(TL.RATE_API_URL, init).then(function (res) {
+        if (!res || !res.ok) throw new Error('http ' + (res && res.status));
+        return res.json();
+      }).then(function (json) {
+        finish(TL.parseRateApi(json));
+      }).catch(function () { finish(null); });
+    });
+    liveFx.pending = p;
+    p.then(function () { if (liveFx.pending === p) liveFx.pending = null; });
+    return p;
+  }
+
+  function renderPlaceChips() {
+    var tf = ui.tripForm;
+    var host = $('placeChips');
+    if (!host) return;
+    host.innerHTML = TL.TRIP_PRESETS.map(function (p) {
+      var on = !!tf && tf.presetKey === p.key;
+      return '<button type="button" class="place-chip' + (on ? ' active' : '') + '" data-place="' + esc(p.key) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        '<span>' + esc(p.label) + '</span><small>(' + esc(p.currency) + ')</small></button>';
+    }).join('');
+  }
+
+  function setLiveBusy(busy) {
+    var btn = $('btnLiveRate');
+    if (!btn) return;
+    btn.disabled = !!busy;
+    $('btnLiveRateText').textContent = busy ? '실시간 환율 불러오는 중…' : '실시간 환율 불러오기';
+  }
+
+  function applyLiveRateToForm(parsed, code) {
+    var tf = ui.tripForm;
+    if (!tf || !parsed) return null;
+    var rate = TL.apiRateFor(parsed, code);
+    if (!rate) return null;
+    var unitSel = $('tfUnit');
+    var unitVal = String(rate.unit);
+    if (!unitSel.querySelector('option[value="' + unitVal + '"]')) {
+      var opt = document.createElement('option'); opt.value = unitVal; opt.textContent = TL.formatNumber(rate.unit, 0); unitSel.appendChild(opt);
+    }
+    unitSel.value = unitVal;
+    $('tfRate').value = fmtRateKrw(rate.krw);
+    $('tfRate').classList.remove('invalid');
+    $('errRate').textContent = '';
+    tf.rateSource = 'live';
+    tf.liveDate = parsed.updatedDate || '';
+    updateRateHelp();
+    flash($('tfRate'));
+    return rate;
+  }
+
+  /* 실패했을 때: 이미 값이 있으면 그대로 두고, 비어 있으면 참고 기본 환율을 채운다 */
+  function ensureReferenceRate(code) {
+    var tf = ui.tripForm;
+    if (!tf || !code || code === 'KRW') return;
+    var cur = TL.parseAmountInput($('tfRate').value);
+    if (cur != null && cur > 0) { updateRateHelp(); return; }
+    if (TL.isKnownCurrency(code) && TL.CURRENCIES[code].preset) applyCurrencyRateFields(code, null);
+    else updateRateHelp();
+  }
+
+  function requestLiveRate(opts) {
+    opts = opts || {};
+    var tf = ui.tripForm;
+    if (!tf) return Promise.resolve(false);
+    var code = getTripFormCurrency();
+    if (!code || code === 'KRW') return Promise.resolve(false);
+    var mySeq = ++tf.fxSeq;
+    setLiveBusy(true);
+    return fetchLiveRates(!!opts.force).then(function (parsed) {
+      if (ui.tripForm !== tf || mySeq !== tf.fxSeq) return false;
+      setLiveBusy(false);
+      var cur = getTripFormCurrency();
+      if (!cur || cur === 'KRW') return false;
+      if (parsed) {
+        var applied = applyLiveRateToForm(parsed, cur);
+        if (applied) {
+          if (opts.chip) {
+            var unitStr = applied.unit === 1 ? '1 ' : TL.formatNumber(applied.unit, 0) + ' ';
+            showToast('실시간 환율을 넣었어요 · ' + unitStr + cur + ' = ' + fmtRateKrw(applied.krw) + '원', { duration: 3000 });
+          } else if (opts.toast) showToast('실시간 환율을 불러왔어요');
+          return true;
+        }
+        showToast('이 통화는 실시간 환율이 없어요. 직접 입력해 주세요', { duration: 3200 });
+        updateRateHelp();
+        return false;
+      }
+      var hadOwn = tf.rateSource === 'user' || tf.rateSource === 'live';
+      ensureReferenceRate(cur);
+      if (hadOwn) {
+        showToast('실시간 환율을 못 불러와서 지금 환율을 그대로 둘게요', { duration: 3200 });
+      } else if (TL.parseAmountInput($('tfRate').value) > 0) {
+        $('tfRatePresetHint').textContent = FX_FAIL_MSG;
+        showToast(FX_FAIL_MSG, { duration: 3200 });
+      } else {
+        showToast('실시간 환율을 못 불러왔어요. 환율을 직접 입력해 주세요', { duration: 3200 });
+      }
+      return false;
+    });
+  }
+
+  function choosePlaceChip(key) {
+    var tf = ui.tripForm;
+    if (!tf) return;
+    var p = TL.tripPreset(key);
+    if (!p) return;
+    tf.presetKey = key;
+    tf.fxSeq++;            /* 앞서 보낸 환율 요청은 무시 */
+    setLiveBusy(false);
+
+    /* ① 여행 이름 기본 제안 (아직 안 썼거나 칩을 바꿀 때만) */
+    if (tf.autoName) {
+      $('tfName').value = TL.suggestTripName(p, $('tfStart').value, $('tfEnd').value);
+      $('tfName').classList.remove('invalid');
+      $('errName').textContent = '';
+    }
+
+    /* ② 기본 통화 자동 선택 */
+    $('tfCurrency').value = p.currency;
+    $('tfCustomWrap').classList.add('hidden');
+    $('tfCustom').value = '';
+    $('tfCustom').classList.remove('invalid');
+    $('errCurrency').textContent = '';
+
+    /* ③ 환율: 참고 기본 환율 먼저 채우고(실패 대비) 실시간 환율을 불러와 덮어쓴다 */
+    applyCurrencyRateFields(p.currency, null);
+    renderPlaceChips();
+    if (p.currency !== 'KRW') requestLiveRate({ chip: true });
+  }
+
+  /* 날짜를 바꿨을 때, 이름을 아직 안 썼으면 "푸꾸옥 5박 6일"처럼 박수를 맞춰 준다 */
+  function refreshAutoTripName() {
+    var tf = ui.tripForm;
+    if (!tf || !tf.autoName || !tf.presetKey) return;
+    var s = $('tfStart').value, e = $('tfEnd').value;
+    if (!(TL.isValidDateStr(s) && TL.isValidDateStr(e) && e >= s)) return;
+    $('tfName').value = TL.suggestTripName(tf.presetKey, s, e);
   }
 
   function updateStayLabel() {
@@ -1214,7 +1395,8 @@
     if (mode === 'edit' && !trip) return;
     ui.tripForm = {
       mode: mode, tripId: tripId || null, fromExampleReset: !!opts.fromExampleReset,
-      returnToExpense: !!opts.returnToExpense, editingTrip: trip, rateSource: 'none'
+      returnToExpense: !!opts.returnToExpense, editingTrip: trip, rateSource: 'none',
+      autoName: mode !== 'edit', presetKey: null, liveDate: '', fxSeq: 0
     };
     $('tripFormTitle').textContent = opts.fromExampleReset ? '내 여행 시작' : (mode === 'edit' ? '여행 정보 수정' : '여행 추가');
 
@@ -1259,6 +1441,8 @@
     }
     updateStayLabel();
     clearTripErrors();
+    setLiveBusy(false);
+    renderPlaceChips();
     openSheet('tripFormSheet', { focus: $('tfName') });
   }
 
@@ -1591,6 +1775,11 @@
       else if (a === 'delete-trip') requestDeleteTrip(id);
     });
     $('btnNewTrip').addEventListener('click', function () { openTripForm('new', null, {}); });
+    $('placeChips').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-place]');
+      if (b) choosePlaceChip(b.getAttribute('data-place'));
+    });
+    $('btnLiveRate').addEventListener('click', function () { requestLiveRate({ force: true, toast: true }); });
     $('btnTripSave').addEventListener('click', submitTrip);
     $('tripForm').addEventListener('submit', function (e) { e.preventDefault(); submitTrip(); });
     $('tfCurrency').addEventListener('change', function () {
@@ -1607,26 +1796,38 @@
         applyCurrencyRateFields(v, tf.editingTrip);
       }
       $('errCurrency').textContent = '';
+      /* 기본 통화를 직접 바꾸면 고른 여행지 칩 표시를 끈다 */
+      var ptf = ui.tripForm;
+      var preset = ptf && ptf.presetKey ? TL.tripPreset(ptf.presetKey) : null;
+      if (preset && preset.currency !== getTripFormCurrency()) ptf.presetKey = null;
+      renderPlaceChips();
     });
     $('tfCustom').addEventListener('input', function () {
       var v = this.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 5);
       if (this.value !== v) this.value = v;
-      if (ui.tripForm) applyCurrencyRateFields(v, ui.tripForm.editingTrip);
+      if (ui.tripForm) {
+        ui.tripForm.presetKey = null;
+        applyCurrencyRateFields(v, ui.tripForm.editingTrip);
+        renderPlaceChips();
+      }
       $('errCurrency').textContent = '';
     });
-    $('tfUnit').addEventListener('change', function () { if (ui.tripForm) ui.tripForm.rateSource = 'user'; updateRateHelp(); });
-    $('tfRate').addEventListener('input', function () { if (ui.tripForm) ui.tripForm.rateSource = 'user'; $('tfRate').classList.remove('invalid'); $('errRate').textContent = ''; updateRateHelp(); });
+    $('tfUnit').addEventListener('change', function () { if (ui.tripForm) { ui.tripForm.rateSource = 'user'; ui.tripForm.liveDate = ''; } updateRateHelp(); });
+    $('tfRate').addEventListener('input', function () { if (ui.tripForm) { ui.tripForm.rateSource = 'user'; ui.tripForm.liveDate = ''; } $('tfRate').classList.remove('invalid'); $('errRate').textContent = ''; updateRateHelp(); });
     $('tfStart').addEventListener('change', function () {
       if (this.value && $('tfEnd').value && $('tfEnd').value < this.value) $('tfEnd').value = this.value;
-      updateStayLabel(); $('errDates').textContent = '';
+      updateStayLabel(); refreshAutoTripName(); $('errDates').textContent = '';
       this.classList.remove('invalid'); $('tfEnd').classList.remove('invalid');
     });
     $('tfEnd').addEventListener('change', function () {
       if (this.value && $('tfStart').value && this.value < $('tfStart').value) $('tfStart').value = this.value;
-      updateStayLabel(); $('errDates').textContent = '';
+      updateStayLabel(); refreshAutoTripName(); $('errDates').textContent = '';
       this.classList.remove('invalid'); $('tfStart').classList.remove('invalid');
     });
-    $('tfName').addEventListener('input', function () { $('errName').textContent = ''; this.classList.remove('invalid'); });
+    $('tfName').addEventListener('input', function () {
+      if (ui.tripForm) ui.tripForm.autoName = this.value.trim() === '';
+      $('errName').textContent = ''; this.classList.remove('invalid');
+    });
 
     /* --- 설정 --- */
     $('btnSettingsStart').addEventListener('click', function () { openTripForm('new', null, { fromExampleReset: true }); });
